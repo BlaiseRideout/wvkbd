@@ -70,10 +70,39 @@ static bool run_display = true;
 static int cur_x = -1, cur_y = -1;
 static bool cur_press = false;
 static struct kbd keyboard;
+static void release_latched_mods(void);
+void zwp_virtual_keyboard_v1_key_mods(struct zwp_virtual_keyboard_v1 *vkbd, uint32_t time,
+                                      uint32_t mods, enum wl_keyboard_key_state state);
 static uint32_t height, normal_height, landscape_height;
 static int rounding = DEFAULT_ROUNDING;
 static bool hidden = false;
 static bool im_auto = false;
+
+/* --output NAME (or $WVKBD_OUTPUT): show on the wl_output with this name
+ * (e.g. eDP-2) instead of letting the compositor pick one */
+static char *want_output = NULL;
+static bool fixed_edge = false;  /* --fixed: the Move key / SIGRTMIN+1 do nothing */
+static bool anchor_top = false; /* --top: dock to the top edge instead of the bottom */
+static struct wl_output *target_output = NULL;
+static uint32_t target_output_global = 0;
+struct out_info { struct wl_output *wl; uint32_t global; };
+static void output_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) {}
+static void output_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {}
+static void output_done(void *d, struct wl_output *o) {}
+static void output_scale(void *d, struct wl_output *o, int32_t f) {}
+static void output_description(void *d, struct wl_output *o, const char *desc) {}
+static void output_name(void *d, struct wl_output *o, const char *name) {
+    struct out_info *oi = d;
+    if (want_output && !strcmp(name, want_output)) {
+        target_output = oi->wl;
+        target_output_global = oi->global;
+    }
+}
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry, .mode = output_mode, .done = output_done,
+    .scale = output_scale, .name = output_name, .description = output_description,
+};
+
 static uint32_t custom_width = 0;
 static double width_ratio = 1.0;
 static enum { DOCK_FULL = 0, DOCK_LEFT = 1, DOCK_RIGHT = 2 } dock_mode = DOCK_FULL;
@@ -471,12 +500,19 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
             registry, name, &zwp_virtual_keyboard_manager_v1_interface, 1);
     } else if (im_auto && strcmp(interface, zwp_input_method_manager_v2_interface.name) == 0) {
         im_mgr = wl_registry_bind(registry, name, &zwp_input_method_manager_v2_interface, 1);
+    } else if (want_output && !strcmp(interface, wl_output_interface.name) && version >= 4) {
+        struct out_info *oi = malloc(sizeof(*oi));
+        oi->global = name;
+        oi->wl = wl_registry_bind(registry, name, &wl_output_interface, 4);
+        wl_output_add_listener(oi->wl, &output_listener, oi);
     }
 }
 
 void
 handle_global_remove(void *data, struct wl_registry *registry, uint32_t name)
 {
+    if (target_output && name == target_output_global)
+        target_output = NULL;
 }
 
 static void
@@ -658,6 +694,7 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
 void
 layer_surface_closed(void *data, struct zwlr_layer_surface_v1 *surface)
 {
+    release_latched_mods();
     zwlr_layer_surface_v1_destroy(surface);
     wl_surface_destroy(draw_surf.surf);
     run_display = false;
@@ -680,6 +717,9 @@ usage(char *argv0)
     fprintf(stderr, "  -R [int]    - Rounding radius in pixels\n");
     fprintf(stderr, "  --fn [font] - Set font (e.g: DejaVu Sans 20)\n");
     fprintf(stderr, "  --hidden    - Start hidden (send SIGUSR2 to show)\n");
+    fprintf(stderr, "  --fixed     - Keep the edge: ignore the Move key / SIGRTMIN+1\n");
+    fprintf(stderr, "  --top       - Dock to the top edge of the output (default: bottom)\n");
+    fprintf(stderr, "  --output NAME - Show on this output (e.g. eDP-2); also $WVKBD_OUTPUT\n");
     fprintf(stderr, "  --no-popup             - Disable the key-press popup\n");
     fprintf(stderr, "  --no-highlight         - Don't highlight a key while pressed\n");
     fprintf(stderr, "  --no-feedback          - Disable all key-press feedback "
@@ -738,6 +778,25 @@ list_layers()
     }
 }
 
+// Let go of every latched modifier: the key-up for each modifier key that is held down
+// (a latched Shift is KEY_LEFTSHIFT pressed and kept pressed), then an empty modifier state.
+// Used when the keyboard goes away by any road: hide, the compositor closing our surface,
+// SIGTERM/SIGINT/SIGHUP, a normal exit. Without the key-up the compositor can keep the
+// modifier down for the whole session, with nothing on screen to show or clear it.
+static void
+release_latched_mods(void)
+{
+    if (!keyboard.mods || !keyboard.vkbd) {
+        return;
+    }
+    uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
+    zwp_virtual_keyboard_v1_key_mods(keyboard.vkbd, time, keyboard.mods,
+                                     WL_KEYBOARD_KEY_STATE_RELEASED);
+    keyboard.mods = 0;
+    zwp_virtual_keyboard_v1_modifiers(keyboard.vkbd, 0, 0, 0, 0);
+    wl_display_flush(display);
+}
+
 void
 hide()
 {
@@ -748,6 +807,12 @@ hide()
     // Ensure active keys are released, so they're not repeated infinitely.
     uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
     kbd_unpress_key(&keyboard, time);
+
+    // A latched modifier (Shift tapped, then the keyboard put away: docking the physical
+    // keyboard while this one was up does exactly that) would stay down for the whole
+    // session, with nothing on screen to show or clear it, and it silently broke every
+    // hyprgrass gesture (they bind with no modifier). Release them when the keyboard goes.
+    release_latched_mods();
 
     if (wfs_draw_surf) {
         wp_fractional_scale_v1_destroy(wfs_draw_surf);
@@ -812,12 +877,13 @@ show()
             wp_viewporter_get_viewport(viewporter, draw_surf.surf);
     }
 
-    struct wl_output *current_output_data = NULL;
+    struct wl_output *current_output_data = target_output;
 
     layer_surface = zwlr_layer_shell_v1_get_layer_surface(
         layer_shell, draw_surf.surf, current_output_data, layer, namespace);
 
-    anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+    anchor = anchor_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
+                        : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
     uint32_t req_w = 0;
     if (dock_mode == DOCK_LEFT) {
         anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
@@ -880,7 +946,7 @@ refresh_available_dimension()
 {
     struct wl_surface *surface = wl_compositor_create_surface(compositor);
     struct zwlr_layer_surface_v1 *layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        layer_shell, surface, NULL, layer, namespace);
+        layer_shell, surface, target_output, layer, namespace);
     zwlr_layer_surface_v1_set_anchor(layer_surface,
                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
@@ -1084,6 +1150,16 @@ main(int argc, char **argv)
                 exit(1);
             }
             fc_font_pattern = estrdup(argv[++i]);
+        } else if (!strcmp(argv[i], "--fixed")) {
+            fixed_edge = true;
+        } else if (!strcmp(argv[i], "--top")) {
+            anchor_top = true;
+        } else if (!strcmp(argv[i], "--output")) {
+            if (i >= argc - 1) {
+                usage(argv[0]);
+                exit(1);
+            }
+            want_output = estrdup(argv[++i]);
         } else if (!strcmp(argv[i], "-o")) {
             keyboard.print = true;
         } else if (!strcmp(argv[i], "-O")) {
@@ -1217,6 +1293,8 @@ main(int argc, char **argv)
     keyboard.surf = &draw_surf;
     keyboard.popup_surf = &popup_draw_surf;
 
+    if (!want_output && getenv("WVKBD_OUTPUT") && *getenv("WVKBD_OUTPUT"))
+        want_output = estrdup(getenv("WVKBD_OUTPUT"));
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registry_listener, NULL);
     wl_display_roundtrip(display);
@@ -1287,7 +1365,12 @@ main(int argc, char **argv)
     sigaddset(&signal_mask, SIGUSR1);
     sigaddset(&signal_mask, SIGUSR2);
     sigaddset(&signal_mask, SIGRTMIN);
+    sigaddset(&signal_mask, SIGRTMIN + 1);
     sigaddset(&signal_mask, SIGPIPE);
+    // end on these like a normal exit (the default action would die with a modifier held)
+    sigaddset(&signal_mask, SIGTERM);
+    sigaddset(&signal_mask, SIGINT);
+    sigaddset(&signal_mask, SIGHUP);
     if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
         die("Failed to disable handled signals: %d\n", errno);
     }
@@ -1321,10 +1404,25 @@ main(int argc, char **argv)
                 show();
             else if (si.ssi_signo == SIGRTMIN)
                 toggle_visibility();
+            else if (si.ssi_signo == SIGRTMIN + 1) {
+                /* move to the other edge: re-create the surface anchored there */
+                if (!fixed_edge) {
+                    anchor_top = !anchor_top;
+                    if (layer_surface) {
+                        hide();
+                        show();
+                    }
+                }
+            }
             else if (si.ssi_signo == SIGPIPE)
                 pipewarn();
+            else if (si.ssi_signo == SIGTERM || si.ssi_signo == SIGINT ||
+                     si.ssi_signo == SIGHUP)
+                run_display = false;
         }
     }
+
+    release_latched_mods();   // SIGTERM, a closed surface, a lost compositor: nothing stays held
 
     if (fc_font_pattern) {
         free((void *)fc_font_pattern);

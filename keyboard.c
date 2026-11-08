@@ -5,6 +5,8 @@
 #include <sys/mman.h>
 #include <ctype.h>
 #include <time.h>
+#include <signal.h>
+#include <unistd.h>
 #include "keyboard.h"
 #include <linux/input-event-codes.h>
 
@@ -277,6 +279,21 @@ kbd_get_layer_index(struct kbd *kb, struct layout *l)
     return 0;
 }
 
+/* The system layout is Dvorak, so the compositor (keybindings!) maps a keycode through
+ * Dvorak. The layouts here are written with the natural (QWERTY) keycode of each
+ * character, so send the keycode of the physical key that carries that character in
+ * Dvorak instead. The latin keymap we upload is the matching Dvorak permutation, so
+ * clients that use it see the same character. */
+static uint32_t
+dvorak_pos(uint32_t code)
+{
+    static const uint16_t map[][2] = { {KEY_MINUS, KEY_APOSTROPHE}, {KEY_EQUAL, KEY_RIGHTBRACE}, {KEY_Q, KEY_X}, {KEY_W, KEY_COMMA}, {KEY_E, KEY_D}, {KEY_R, KEY_O}, {KEY_T, KEY_K}, {KEY_Y, KEY_T}, {KEY_U, KEY_F}, {KEY_I, KEY_G}, {KEY_O, KEY_S}, {KEY_P, KEY_R}, {KEY_LEFTBRACE, KEY_MINUS}, {KEY_RIGHTBRACE, KEY_EQUAL}, {KEY_A, KEY_A}, {KEY_S, KEY_SEMICOLON}, {KEY_D, KEY_H}, {KEY_F, KEY_Y}, {KEY_G, KEY_U}, {KEY_H, KEY_J}, {KEY_J, KEY_C}, {KEY_K, KEY_V}, {KEY_L, KEY_P}, {KEY_SEMICOLON, KEY_Z}, {KEY_APOSTROPHE, KEY_Q}, {KEY_Z, KEY_SLASH}, {KEY_X, KEY_B}, {KEY_C, KEY_I}, {KEY_V, KEY_DOT}, {KEY_B, KEY_N}, {KEY_N, KEY_L}, {KEY_M, KEY_M}, {KEY_COMMA, KEY_W}, {KEY_DOT, KEY_E}, {KEY_SLASH, KEY_LEFTBRACE} };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (map[i][0] == code)
+            return map[i][1];
+    return code;
+}
+
 void
 zwp_virtual_keyboard_v1_key_mods(struct zwp_virtual_keyboard_v1 *vkbd, uint32_t time, uint32_t mods, enum wl_keyboard_key_state state)
 {
@@ -321,8 +338,8 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
                                             WL_KEYBOARD_KEY_STATE_RELEASED);
             } else {
                 zwp_virtual_keyboard_v1_key(kb->vkbd, time,
-                                            unlatch_shift && kb->last_press->shift_code ?
-                                            kb->last_press->shift_code : kb->last_press->code,
+                                            dvorak_pos(unlatch_shift && kb->last_press->shift_code ?
+                                            kb->last_press->shift_code : kb->last_press->code),
                                             WL_KEYBOARD_KEY_STATE_RELEASED);
             }
         }
@@ -461,8 +478,8 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
             zwp_virtual_keyboard_v1_key(kb->vkbd, time, KEY_TAB,
                                         WL_KEYBOARD_KEY_STATE_PRESSED);
         } else {
-            zwp_virtual_keyboard_v1_key(kb->vkbd, time, (kb->mods & Shift) && k->shift_code ?
-                                        k->shift_code : k->code,
+            zwp_virtual_keyboard_v1_key(kb->vkbd, time, dvorak_pos((kb->mods & Shift) && k->shift_code ?
+                                        k->shift_code : k->code),
                                         WL_KEYBOARD_KEY_STATE_PRESSED);
         }
         if (kb->print || kb->print_intersect)
@@ -506,6 +523,14 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
         } else {
             kb->last_abc_layout = &kb->layouts[kb->layers[0]];
         }
+        break;
+    case Move:
+        // main.c handles SIGRTMIN+1 as move (blocked and read from a signalfd)
+        kill(getpid(), SIGRTMIN + 1);
+        break;
+    case Hide:
+        // main.c handles SIGUSR1 as hide (it is blocked and read from a signalfd)
+        kill(getpid(), SIGUSR1);
         break;
     case Compose:
         // switch to the associated layout determined by the *next* keypress

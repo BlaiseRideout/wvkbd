@@ -1187,48 +1187,48 @@ xkb_symbols \"(unnamed)\" {\
         key <AE08>               {	[               8,        asterisk, F8 ] };\
         key <AE09>               {	[               9,       parenleft, F9 ] };\
         key <AE10>               {	[               0,      parenright, F10 ] };\
-        key <AE11>               {	[           minus,      underscore, EuroSign ] };\
-        key <AE12>               {	[           equal,            plus, sterling ] };\
+        key <AE11>               {	[     bracketleft,       braceleft ] };\
+        key <AE12>               {	[    bracketright,      braceright ] };\
         key <BKSP>               {	[       BackSpace,       BackSpace ] };\
         key <TAB>                {	[             Tab,    ISO_Left_Tab ] };\
-        key <AD01>               {	[               q,               Q, 1 ] };\
-        key <AD02>               {	[               w,               W, 2 ] };\
-        key <AD03>               {	[               e,               E, 3 ] };\
-        key <AD04>               {	[               r,               R, 4 ] };\
-        key <AD05>               {	[               t,               T, 5 ] };\
-        key <AD06>               {	[               y,               Y, 6 ] };\
-        key <AD07>               {	[               u,               U, 7 ] };\
-        key <AD08>               {	[               i,               I, 8 ] };\
-        key <AD09>               {	[               o,               O, 9 ] };\
-        key <AD10>               {	[               p,               P, 0 ] };\
-        key <AD11>               {	[     bracketleft,       braceleft ] };\
-        key <AD12>               {	[    bracketright,      braceright ] };\
+        key <AD01>               {	[      apostrophe,        quotedbl ] };\
+        key <AD02>               {	[           comma,            less, less, U00AB] };\
+        key <AD03>               {	[          period,         greater, greater, U00BB] };\
+        key <AD04>               {	[               p,               P, 0 ] };\
+        key <AD05>               {	[               y,               Y, 6 ] };\
+        key <AD06>               {	[               f,               F, asciicircum ] };\
+        key <AD07>               {	[               g,               G, colon ] };\
+        key <AD08>               {	[               c,               C, quotedbl ] };\
+        key <AD09>               {	[               r,               R, 4 ] };\
+        key <AD10>               {	[               l,               L, asciitilde ] };\
+        key <AD11>               {	[           slash,        question] };\
+        key <AD12>               {	[           equal,            plus, sterling ] };\
         key <RTRN>               {	[          Return ] };\
         key <LCTL>               {	[       Control_L ] };\
         key <AC01>               {	[               a,               A, minus ] };\
-        key <AC02>               {	[               s,               S, at ] };\
-        key <AC03>               {	[               d,               D, asterisk ] };\
-        key <AC04>               {	[               f,               F, asciicircum ] };\
-        key <AC05>               {	[               g,               G, colon ] };\
-        key <AC06>               {	[               h,               H, semicolon ] };\
-        key <AC07>               {	[               j,               J, parenleft ] };\
-        key <AC08>               {	[               k,               K, parenright ] };\
-        key <AC09>               {	[               l,               L, asciitilde ] };\
-        key <AC10>               {	[       semicolon,           colon ] };\
-        key <AC11>               {	[      apostrophe,        quotedbl ] };\
+        key <AC02>               {	[               o,               O, 9 ] };\
+        key <AC03>               {	[               e,               E, 3 ] };\
+        key <AC04>               {	[               u,               U, 7 ] };\
+        key <AC05>               {	[               i,               I, 8 ] };\
+        key <AC06>               {	[               d,               D, asterisk ] };\
+        key <AC07>               {	[               h,               H, semicolon ] };\
+        key <AC08>               {	[               t,               T, 5 ] };\
+        key <AC09>               {	[               n,               N, question ] };\
+        key <AC10>               {	[               s,               S, at ] };\
+        key <AC11>               {	[           minus,      underscore, EuroSign ] };\
         key <TLDE>               {	[           grave,      asciitilde ] };\
         key <LFSH>               {	[         Shift_L ] };\
         key <BKSL>               {	[       backslash,             bar ] };\
-        key <AB01>               {	[               z,               Z, slash ] };\
-        key <AB02>               {	[               x,               X, apostrophe ] };\
-        key <AB03>               {	[               c,               C, quotedbl ] };\
-        key <AB04>               {	[               v,               V, plus ] };\
-        key <AB05>               {	[               b,               B, equal ] };\
-        key <AB06>               {	[               n,               N, question ] };\
+        key <AB01>               {	[       semicolon,           colon ] };\
+        key <AB02>               {	[               q,               Q, 1 ] };\
+        key <AB03>               {	[               j,               J, parenleft ] };\
+        key <AB04>               {	[               k,               K, parenright ] };\
+        key <AB05>               {	[               x,               X, apostrophe ] };\
+        key <AB06>               {	[               b,               B, equal ] };\
         key <AB07>               {	[               m,               M, exclam ] };\
-        key <AB08>               {	[           comma,      apostrophe, less, U00AB] };\
-        key <AB09>               {	[          period,        question, greater, U00BB] };\
-        key <AB10>               {	[           slash,        greater ] };\
+        key <AB08>               {	[               w,               W, 2 ] };\
+        key <AB09>               {	[               v,               V, plus ] };\
+        key <AB10>               {	[               z,               Z, slash ] };\
         key <I147>               {  [      exclamdown,   questiondown, exclamdown ] };\
         key <RTSH>               {	[         Shift_R ] };\
         key <KPMU>               {\

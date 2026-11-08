@@ -24,6 +24,8 @@ enum key_type {
 	NextLayer, // Layout switch to the next layout in the layers sequence
 	Compose,   // Compose modifier key, switches to a specific associated layout
 	           // upon next keypress
+	Move,      // Move the keyboard to the other (top/bottom) edge of the output (SIGRTMIN+1)
+	Hide,      // Hide the keyboard (like SIGUSR1), shown again with SIGUSR2
 	EndRow,    // Incidates the end of a key row
 	Last,      // Indicated the end of a layout
 };
