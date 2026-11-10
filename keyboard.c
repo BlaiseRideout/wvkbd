@@ -773,7 +773,7 @@ kbd_draw_layout(struct kbd *kb)
     }
 
     while (next_key->type != Last) {
-        if ((next_key->type == Pad) || (next_key->type == EndRow)) {
+        if ((next_key->type == Pad) || (next_key->type == EndRow) || next_key->width <= 0) {
             next_key++;
             continue;
         }

@@ -1346,6 +1346,25 @@ main(int argc, char **argv)
     keyboard.shift_space_is_tab = false;
     #endif
 
+    if (fixed_edge) {
+        /* --fixed: the Move key does nothing, so drop it from every layer and give its width to
+         * the widest key of its row (the space bar), keeping the other keys' sizes */
+        for (int li = 0; li < NumLayouts - 1; li++) {
+            struct key *row = layouts[li].keys, *mv = NULL, *widest = NULL;
+            for (struct key *k = layouts[li].keys; ; k++) {
+                if (k->type == Move) mv = k;
+                else if (k->type != Pad && k->type != EndRow && k->type != Last &&
+                         (!widest || k->width > widest->width)) widest = k;
+                if (k->type == EndRow || k->type == Last) {
+                    if (mv && widest) { widest->width += mv->width; mv->width = 0; }
+                    mv = widest = NULL;
+                    row = k + 1;
+                    if (k->type == Last) break;
+                }
+            }
+            (void) row;
+        }
+    }
     kbd_init(&keyboard, (struct layout *)&layouts, layer_names_list,
              landscape_layer_names_list);
     kbd_autocorrect_init(ac_words, ac_known, ac_state);

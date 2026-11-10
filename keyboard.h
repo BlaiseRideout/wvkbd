@@ -67,7 +67,7 @@ struct clr_scheme {
 struct key {
 	const char *label;       // primary label
 	const char *shift_label; // secondary label
-	const double width;      // relative width (1.0)
+	double width;            // relative width (1.0) (not const: --fixed removes the Move key)
 	const enum key_type type;
 
 	const uint32_t
