@@ -26,6 +26,7 @@ enum key_type {
 	           // upon next keypress
 	Move,      // Move the keyboard to the other (top/bottom) edge of the output (SIGRTMIN+1)
 	Hide,      // Hide the keyboard (like SIGUSR1), shown again with SIGUSR2
+	Auto,      // Turn autocorrect on/off (autocorrect.h)
 	EndRow,    // Incidates the end of a key row
 	Last,      // Indicated the end of a layout
 };
@@ -133,6 +134,11 @@ struct kbd {
 
 	uint32_t last_popup_x, last_popup_y, last_popup_w, last_popup_h;
 };
+
+/* autocorrect (autocorrect.h) */
+void kbd_autocorrect_init(const char *words, const char *known, const char *state);
+void kbd_autocorrect_reload(void);
+void kbd_autocorrect_reset(void);
 
 void draw_inset(struct drwsurf *ds, uint32_t x, uint32_t y, uint32_t width,
                 uint32_t height, uint32_t border, Color color, int rounding);

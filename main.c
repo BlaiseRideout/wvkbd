@@ -82,6 +82,7 @@ static bool im_auto = false;
  * (e.g. eDP-2) instead of letting the compositor pick one */
 static char *want_output = NULL;
 static bool fixed_edge = false;  /* --fixed: the Move key / SIGRTMIN+1 do nothing */
+static char *ac_words = NULL, *ac_known = NULL, *ac_state = NULL; /* autocorrect files */
 static bool anchor_top = false; /* --top: dock to the top edge instead of the bottom */
 static struct wl_output *target_output = NULL;
 static uint32_t target_output_global = 0;
@@ -719,6 +720,9 @@ usage(char *argv0)
     fprintf(stderr, "  --hidden    - Start hidden (send SIGUSR2 to show)\n");
     fprintf(stderr, "  --fixed     - Keep the edge: ignore the Move key / SIGRTMIN+1\n");
     fprintf(stderr, "  --top       - Dock to the top edge of the output (default: bottom)\n");
+    fprintf(stderr, "  --words FILE - Autocorrect dictionary, one word per line, most frequent first\n");
+    fprintf(stderr, "  --known FILE - Words autocorrect leaves alone (undone corrections are added)\n");
+    fprintf(stderr, "  --ac-state FILE - Autocorrect on/off state (SIGRTMIN+2 re-reads it)\n");
     fprintf(stderr, "  --output NAME - Show on this output (e.g. eDP-2); also $WVKBD_OUTPUT\n");
     fprintf(stderr, "  --no-popup             - Disable the key-press popup\n");
     fprintf(stderr, "  --no-highlight         - Don't highlight a key while pressed\n");
@@ -807,6 +811,7 @@ hide()
     // Ensure active keys are released, so they're not repeated infinitely.
     uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
     kbd_unpress_key(&keyboard, time);
+    kbd_autocorrect_reset();
 
     // A latched modifier (Shift tapped, then the keyboard put away: docking the physical
     // keyboard while this one was up does exactly that) would stay down for the whole
@@ -1154,6 +1159,15 @@ main(int argc, char **argv)
             fixed_edge = true;
         } else if (!strcmp(argv[i], "--top")) {
             anchor_top = true;
+        } else if (!strcmp(argv[i], "--words") || !strcmp(argv[i], "--known") ||
+                   !strcmp(argv[i], "--ac-state")) {
+            if (i >= argc - 1) {
+                usage(argv[0]);
+                exit(1);
+            }
+            char **dst = !strcmp(argv[i], "--words") ? &ac_words :
+                         !strcmp(argv[i], "--known") ? &ac_known : &ac_state;
+            *dst = estrdup(argv[++i]);
         } else if (!strcmp(argv[i], "--output")) {
             if (i >= argc - 1) {
                 usage(argv[0]);
@@ -1334,6 +1348,7 @@ main(int argc, char **argv)
 
     kbd_init(&keyboard, (struct layout *)&layouts, layer_names_list,
              landscape_layer_names_list);
+    kbd_autocorrect_init(ac_words, ac_known, ac_state);
 
     if (im_mgr != NULL) {
         struct zwp_input_method_v2 *input_method =
@@ -1366,6 +1381,7 @@ main(int argc, char **argv)
     sigaddset(&signal_mask, SIGUSR2);
     sigaddset(&signal_mask, SIGRTMIN);
     sigaddset(&signal_mask, SIGRTMIN + 1);
+    sigaddset(&signal_mask, SIGRTMIN + 2);
     sigaddset(&signal_mask, SIGPIPE);
     // end on these like a normal exit (the default action would die with a modifier held)
     sigaddset(&signal_mask, SIGTERM);
@@ -1413,6 +1429,12 @@ main(int argc, char **argv)
                         show();
                     }
                 }
+            }
+            else if (si.ssi_signo == SIGRTMIN + 2) {
+                /* autocorrect state file changed (yoga-osk autocorrect on|off|toggle) */
+                kbd_autocorrect_reload();
+                if (layer_surface && !hidden)
+                    kbd_draw_layout(&keyboard);
             }
             else if (si.ssi_signo == SIGPIPE)
                 pipewarn();

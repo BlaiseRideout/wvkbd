@@ -294,6 +294,31 @@ dvorak_pos(uint32_t code)
     return code;
 }
 
+#include "autocorrect.h"
+
+void
+kbd_autocorrect_init(const char *words, const char *known, const char *state)
+{
+    if (state) ac.state_path = strdup(state);
+    if (known) ac.known_path = strdup(known);
+    if (words) ac_load(words, false);
+    if (known) ac_load(known, true);
+    ac_read_state();
+}
+
+void
+kbd_autocorrect_reload(void)
+{
+    ac_read_state();
+}
+
+void
+kbd_autocorrect_reset(void)
+{
+    ac_reset_word();
+    ac.undo_ok = false;
+}
+
 void
 zwp_virtual_keyboard_v1_key_mods(struct zwp_virtual_keyboard_v1 *vkbd, uint32_t time, uint32_t mods, enum wl_keyboard_key_state state)
 {
@@ -454,6 +479,9 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
         }
     }
 
+    if (ac_on_key(kb, k, time))
+        return;
+
     switch (k->type) {
     case Code:
         if (k->code_mod) {
@@ -527,6 +555,10 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
     case Move:
         // main.c handles SIGRTMIN+1 as move (blocked and read from a signalfd)
         kill(getpid(), SIGRTMIN + 1);
+        break;
+    case Auto:
+        ac_set_enabled(!ac.enabled);
+        kbd_draw_layout(kb);
         break;
     case Hide:
         // main.c handles SIGUSR1 as hide (it is blocked and read from a signalfd)
@@ -746,8 +778,13 @@ kbd_draw_layout(struct kbd *kb)
             continue;
         }
         if ((next_key->type == Mod && kb->mods & next_key->code) ||
+            (next_key->type == Auto && ac.enabled && ac.loaded) ||
             (next_key->type == Compose && kb->compose)) {
+            /* (a lit Auto key is not a key press: no popup bubble above it) */
+            bool popup = kb->show_popup;
+            if (next_key->type == Auto) kb->show_popup = false;
             kbd_draw_key(kb, next_key, Press);
+            kb->show_popup = popup;
         } else {
             kbd_draw_key(kb, next_key, None);
         }
