@@ -28,6 +28,7 @@ enum key_type {
 	Hide,      // Hide the keyboard (like SIGUSR1), shown again with SIGUSR2
 	FnKey,     // Fn latch: the next key is its Fn-layer meaning (F keys, arrows, paging), then it unlatches
 	Auto,      // Turn autocorrect on/off (autocorrect.h)
+	Suggest,   // A suggestion slot (code = 0..2) in the short top row (autocorrect.h)
 	EndRow,    // Incidates the end of a key row
 	Last,      // Indicated the end of a layout
 };
@@ -141,9 +142,10 @@ struct kbd {
 };
 
 /* autocorrect (autocorrect.h) */
-void kbd_autocorrect_init(const char *words, const char *known, const char *state);
+void kbd_autocorrect_init(const char *words, const char *known, const char *state, const char *bigrams);
 void kbd_autocorrect_reload(void);
 void kbd_autocorrect_reset(void);
+void kbd_release_stuck(uint32_t time);   /* let go of keys whose release was lost */
 
 void draw_inset(struct drwsurf *ds, uint32_t x, uint32_t y, uint32_t width,
                 uint32_t height, uint32_t border, Color color, int rounding);
@@ -155,7 +157,7 @@ void kbd_init(struct kbd *kb, struct layout *layouts,
 void kbd_init_layout(struct layout *l, uint32_t width, uint32_t height);
 struct key *kbd_get_key(struct kbd *kb, uint32_t x, uint32_t y);
 size_t kbd_get_layer_index(struct kbd *kb, struct layout *l);
-#define HELD_MODS (Shift | Ctrl | Alt | AltGr)
+#define HELD_MODS (Shift | Ctrl | Alt | Super | AltGr)
 struct key *kbd_fn_remap(struct kbd *kb, struct key *k);
 void kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time);
 void kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time);

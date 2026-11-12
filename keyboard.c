@@ -25,6 +25,50 @@
 #endif
 #include KEYMAP
 
+/* Every key event the keyboard sends goes through vk_key, which remembers which keys are down.
+ * A key left down (its release lost) repeats in the compositor until something presses it again,
+ * so kbd_release_stuck() lets go of all of them once no finger is on the screen. */
+static inline void
+vk_send(struct zwp_virtual_keyboard_v1 *v, uint32_t t, uint32_t code, uint32_t state)
+{
+    zwp_virtual_keyboard_v1_key(v, t, code, state);
+}
+static uint8_t vk_down[768 / 8];
+static struct zwp_virtual_keyboard_v1 *vk_last;
+static void
+vk_key(struct zwp_virtual_keyboard_v1 *v, uint32_t t, uint32_t code, uint32_t state)
+{
+    vk_last = v;
+    if (code < 768) {
+        if (state == WL_KEYBOARD_KEY_STATE_PRESSED) vk_down[code / 8] |= 1 << (code % 8);
+        else vk_down[code / 8] &= ~(1 << (code % 8));
+    }
+    vk_send(v, t, code, state);
+}
+#define zwp_virtual_keyboard_v1_key vk_key
+
+void
+kbd_release_stuck(uint32_t time)
+{
+    for (uint32_t c = 1; c < 768; c++) {
+        if (!(vk_down[c / 8] & (1 << (c % 8)))) continue;
+        /* latched modifiers are down on purpose (until the next key or the Shift key is tapped again) */
+        if (c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT || c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL ||
+            c == KEY_LEFTALT || c == KEY_RIGHTALT || c == KEY_LEFTMETA || c == KEY_RIGHTMETA ||
+            c == KEY_CAPSLOCK)
+            continue;
+        vk_key(vk_last, time, c, WL_KEYBOARD_KEY_STATE_RELEASED);
+        const char *dir = getenv("XDG_RUNTIME_DIR");
+        char path[256];
+        snprintf(path, sizeof path, "%s/yoga-osk-stuck.log", dir ? dir : "/tmp");
+        FILE *f = fopen(path, "a");
+        if (f) {
+            fprintf(f, "%ld released stuck key %u\n", (long)time, c);
+            fclose(f);
+        }
+    }
+}
+
 void
 kbd_switch_layout(struct kbd *kb, struct layout *l, size_t layer_index)
 {
@@ -206,20 +250,40 @@ kbd_init(struct kbd *kb, struct layout *layouts, char *layer_names_list,
     create_and_upload_keymap(kb, kb->layout->keymap_name, 0);
 }
 
+#define SUGGEST_ROW_H 0.6
+/* the height of the row starting at k, in key rows */
+static double
+kbd_row_weight(struct key *k)
+{
+    for (; k->type != EndRow && k->type != Last; k++)
+        if (k->type == Suggest || (k->type == Pad && k->code == 1))
+            return SUGGEST_ROW_H;
+    return 1.0;
+}
+
 void
 kbd_init_layout(struct layout *l, uint32_t width, uint32_t height)
 {
     uint32_t x = 0, y = 0;
-    uint8_t rows = kbd_get_rows(l);
-
-    l->keyheight = height / rows;
+    /* A row holding suggestion slots (or the Pad marker with code 1 that stands in for it on the
+     * other layers) is only SUGGEST_ROW_H of a key row high, so the keys stay square: the
+     * height is shared out by weight. */
+    double weight = 0.0;
+    for (struct key *r = l->keys; r->type != Last; ) {
+        weight += kbd_row_weight(r);
+        while (r->type != EndRow && r->type != Last) r++;
+        if (r->type == EndRow) r++;
+    }
+    l->keyheight = height / weight;
 
     struct key *k = l->keys;
     double rowlength = kbd_get_row_length(k);
     double rowwidth = 0.0;
+    uint32_t rowh = l->keyheight * kbd_row_weight(k);
     while (k->type != Last) {
         if (k->type == EndRow) {
-            y += l->keyheight;
+            y += rowh;
+            rowh = l->keyheight * kbd_row_weight(k + 1);
             x = 0;
             rowwidth = 0.0;
             rowlength = kbd_get_row_length(k + 1);
@@ -234,7 +298,7 @@ kbd_init_layout(struct layout *l, uint32_t width, uint32_t height)
                 x++;
             }
         }
-        k->h = l->keyheight;
+        k->h = rowh;
         k++;
     }
 }
@@ -359,26 +423,32 @@ kbd_fn_remap(struct kbd *kb, struct key *k)
 #include "autocorrect.h"
 
 void
-kbd_autocorrect_init(const char *words, const char *known, const char *state)
+kbd_autocorrect_init(const char *words, const char *known, const char *state, const char *bigrams)
 {
     if (state) ac.state_path = strdup(state);
     if (known) ac.known_path = strdup(known);
     if (words) ac_load(words, false);
     if (known) ac_load(known, true);
+    if (bigrams && ac.loaded) ac_load_bigrams(bigrams);
+    if (ac.loaded) ac_lex_build();     /* (so the first key typed does not pay for it) */
     ac_read_state();
+    ac_suggest_update();
 }
 
 void
 kbd_autocorrect_reload(void)
 {
     ac_read_state();
+    ac_suggest_update();
 }
 
 void
 kbd_autocorrect_reset(void)
 {
     ac_reset_word();
+    ac.prev[0] = 0;
     ac.undo_ok = false;
+    ac_suggest_update();
 }
 
 void
@@ -406,6 +476,7 @@ kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time)
     zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_PRESSED);
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
     kbd_draw_layout(kb);
+    kbd_draw_key(kb, k, Press);      /* the popup bubble, for as long as the key is held */
 }
 
 void
@@ -417,6 +488,7 @@ kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time)
     kb->held_mods &= ~k->code;
     zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_RELEASED);
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+    kbd_clear_last_popup(kb);        /* the bubble goes with the key */
     kbd_draw_layout(kb);
 }
 
@@ -573,6 +645,12 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
         }
     }
 
+    if (k->type == Suggest) {
+        ac_pick(kb, k->code, time);
+        ac_suggest_update();
+        ac_row_redraw(kb);
+        return;
+    }
     if (ac_on_key(kb, k, time))
         return;
 
@@ -669,6 +747,7 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
         break;
     case Auto:
         ac_set_enabled(!ac.enabled);
+        ac_suggest_update();
         kbd_draw_layout(kb);
         break;
     case Hide:
@@ -813,6 +892,7 @@ kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type type)
 {
     const char *label = ((kb->mods & Shift)||((kb->mods & CapsLock) && 
         strlen(k->label) == 1 && isalpha(k->label[0]))) ? k->shift_label : k->label;
+    if (k->type == Suggest) label = ac_label(k->code);
     if (kb->fn) {
         const struct fn_entry *fe = fn_lookup(k);
         if (fe)
@@ -877,6 +957,15 @@ kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type type)
     }
 }
 
+/* redraw the suggestion slots of the layer in view (they change with every key) */
+static void
+ac_row_redraw(struct kbd *kb)
+{
+    if (!kb->surf || !kb->layout) return;
+    for (struct key *k = kb->layout->keys; k->type != Last; k++)
+        if (k->type == Suggest && k->w) kbd_draw_key(kb, k, None);
+}
+
 void
 kbd_draw_layout(struct kbd *kb)
 {
@@ -902,9 +991,10 @@ kbd_draw_layout(struct kbd *kb)
             (next_key->type == Mod && next_key->code == Alt && (kb->mods & AltGr)) ||
             (next_key->type == Auto && ac.enabled && ac.loaded) ||
             (next_key->type == Compose && kb->compose)) {
-            /* (a lit Auto key is not a key press: no popup bubble above it) */
+            /* (a lit key here shows a state, latched or held: it is not a key press, so no popup
+             * bubble above it; one would be left open when the key lets go) */
             bool popup = kb->show_popup;
-            if (next_key->type == Auto) kb->show_popup = false;
+            kb->show_popup = false;
             kbd_draw_key(kb, next_key, Press);
             kb->show_popup = popup;
         } else {

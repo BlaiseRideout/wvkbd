@@ -173,6 +173,11 @@ static struct layout layouts[NumLayouts] = {
  * - layout: layout to switch to when key is pressed
  */
 static struct key keys_full[] = {
+  {"", "", 5.0, Suggest, 0},
+  {"", "", 5.0, Suggest, 1},
+  {"", "", 5.0, Suggest, 2},
+  {"", "", 0.0, EndRow},
+
   {"Esc", "Esc", 1.0, Code, KEY_ESC, .scheme = 1},
   {"1", "!", 1.0, Code, KEY_1},
   {"2", "@", 1.0, Code, KEY_2},
@@ -325,6 +330,9 @@ static struct key keys_full_wide[] = {
 };
 
 static struct key keys_special[] = {
+  {"", "", 15.0, Pad, 1},
+  {"", "", 0.0, EndRow},
+
   {"`", "~", 1.0, Code, KEY_GRAVE},
   {"F1", "F1", 1.0, Code, KEY_F1, .scheme = 1},
   {"F2", "F2", 1.0, Code, KEY_F2, .scheme = 1},
@@ -1114,6 +1122,11 @@ static struct key keys_index[] = {
 };
 
 static struct key keys_landscape[] = {
+  {"", "", 5.0, Suggest, 0},
+  {"", "", 5.0, Suggest, 1},
+  {"", "", 5.0, Suggest, 2},
+  {"", "", 0.0, EndRow},
+
   {"Esc", "Esc", 1.0, Code, KEY_ESC, .scheme = 1},
   {"1", "!", 1.0, Code, KEY_1},
   {"2", "@", 1.0, Code, KEY_2},
@@ -1192,6 +1205,9 @@ static struct key keys_landscape[] = {
 };
 
 static struct key keys_landscape_special[] = {
+  {"", "", 15.0, Pad, 1},
+  {"", "", 0.0, EndRow},
+
   {"`", "~", 1.0, Code, KEY_GRAVE},
   {"F1", "F1", 1.0, Code, KEY_F1, .scheme = 1},
   {"F2", "F2", 1.0, Code, KEY_F2, .scheme = 1},

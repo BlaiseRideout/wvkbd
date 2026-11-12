@@ -82,7 +82,7 @@ static bool im_auto = false;
  * (e.g. eDP-2) instead of letting the compositor pick one */
 static char *want_output = NULL;
 static bool fixed_edge = false;  /* --fixed: the Move key / SIGRTMIN+1 do nothing */
-static char *ac_words = NULL, *ac_known = NULL, *ac_state = NULL; /* autocorrect files */
+static char *ac_words = NULL, *ac_known = NULL, *ac_state = NULL, *ac_bigrams = NULL; /* autocorrect files */
 static bool anchor_top = false; /* --top: dock to the top edge instead of the bottom */
 static struct wl_output *target_output = NULL;
 static uint32_t target_output_global = 0;
@@ -287,12 +287,28 @@ estrdup(const char *s)
 #define MAX_HELD 4
 static struct { int32_t id; struct key *key; } held_touch[MAX_HELD];
 static int32_t key_touch = -1000;
+static int touches_down = 0;   /* fingers on the keyboard right now */
+
+/* a line in $XDG_RUNTIME_DIR/yoga-osk-stuck.log: what the touch handling did that it normally does not */
+static void
+osk_log(const char *what, int n)
+{
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    char path[256];
+    snprintf(path, sizeof path, "%s/yoga-osk-stuck.log", dir ? dir : "/tmp");
+    FILE *f = fopen(path, "a");
+    if (f) {
+        fprintf(f, "%ld %s %d\n", (long)time(NULL), what, n);
+        fclose(f);
+    }
+}
 
 static void
 touch_press(int32_t id, struct key *k, uint32_t time)
 {
     k = kbd_fn_remap(&keyboard, k);
     if (!k) {
+        osk_log("touch down ignored: surface not configured", layer_surface_configured * 2 + popup_xdg_surface_configured);
         return;
     }
     if (k->type == Mod && (k->code & HELD_MODS)) {
@@ -341,6 +357,7 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     touch_x = wl_fixed_to_int(x);
     touch_y = wl_fixed_to_int(y);
 
+    touches_down++;
     kbd_unpress_key(&keyboard, time);
 
     next_key = kbd_get_key(&keyboard, touch_x, touch_y);
@@ -362,6 +379,10 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
     }
 
     touch_release(id, time);
+    if (touches_down > 0 && --touches_down == 0) {
+        /* no finger left: no typed key may still be down */
+        kbd_release_stuck(time);
+    }
 }
 
 void
@@ -392,7 +413,10 @@ wl_touch_cancel(void *data, struct wl_touch *wl_touch)
 {
     // the compositor took the touches (a gesture): nothing may stay held
     uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
+    osk_log("touch cancelled by the compositor, fingers down:", touches_down);
+    touches_down = 0;
     kbd_unpress_key(&keyboard, time);
+    kbd_release_stuck(time);
     release_latched_mods();
     if (layer_surface_configured && popup_xdg_surface_configured) {
         kbd_draw_layout(&keyboard);
@@ -775,6 +799,7 @@ usage(char *argv0)
     fprintf(stderr, "  --fixed     - Keep the edge: ignore the Move key / SIGRTMIN+1\n");
     fprintf(stderr, "  --top       - Dock to the top edge of the output (default: bottom)\n");
     fprintf(stderr, "  --words FILE - Autocorrect dictionary, one word per line, most frequent first\n");
+    fprintf(stderr, "  --bigrams FILE - Word pair counts (\"a b n\" lines) that weight corrections by the previous word\n");
     fprintf(stderr, "  --known FILE - Words autocorrect leaves alone (undone corrections are added)\n");
     fprintf(stderr, "  --ac-state FILE - Autocorrect on/off state (SIGRTMIN+2 re-reads it)\n");
     fprintf(stderr, "  --output NAME - Show on this output (e.g. eDP-2); also $WVKBD_OUTPUT\n");
@@ -1220,13 +1245,14 @@ main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--top")) {
             anchor_top = true;
         } else if (!strcmp(argv[i], "--words") || !strcmp(argv[i], "--known") ||
-                   !strcmp(argv[i], "--ac-state")) {
+                   !strcmp(argv[i], "--ac-state") || !strcmp(argv[i], "--bigrams")) {
             if (i >= argc - 1) {
                 usage(argv[0]);
                 exit(1);
             }
             char **dst = !strcmp(argv[i], "--words") ? &ac_words :
-                         !strcmp(argv[i], "--known") ? &ac_known : &ac_state;
+                         !strcmp(argv[i], "--known") ? &ac_known :
+                         !strcmp(argv[i], "--bigrams") ? &ac_bigrams : &ac_state;
             *dst = estrdup(argv[++i]);
         } else if (!strcmp(argv[i], "--output")) {
             if (i >= argc - 1) {
@@ -1427,7 +1453,7 @@ main(int argc, char **argv)
     }
     kbd_init(&keyboard, (struct layout *)&layouts, layer_names_list,
              landscape_layer_names_list);
-    kbd_autocorrect_init(ac_words, ac_known, ac_state);
+    kbd_autocorrect_init(ac_words, ac_known, ac_state, ac_bigrams);
 
     if (im_mgr != NULL) {
         struct zwp_input_method_v2 *input_method =
