@@ -26,6 +26,7 @@ enum key_type {
 	           // upon next keypress
 	Move,      // Move the keyboard to the other (top/bottom) edge of the output (SIGRTMIN+1)
 	Hide,      // Hide the keyboard (like SIGUSR1), shown again with SIGUSR2
+	FnKey,     // Fn latch: the next key is its Fn-layer meaning (F keys, arrows, paging), then it unlatches
 	Auto,      // Turn autocorrect on/off (autocorrect.h)
 	EndRow,    // Incidates the end of a key row
 	Last,      // Indicated the end of a layout
@@ -114,6 +115,10 @@ struct kbd {
 	bool shift_space_is_tab;
 	bool exclusive;
 	uint8_t mods;
+	uint8_t held_mods; // the part of mods that is a finger held down (Shift/Ctrl/Alt), not a latch
+	uint8_t last_fn_mod; // modifier held around last_sent (Fn entries like « need AltGr+Shift)
+	bool fn;           // Fn latched
+	uint32_t last_sent; // keycode sent for last_press (it can differ from the key's own code under Fn)
 	uint8_t compose;
 	struct key *last_press;
 	struct key *last_swipe;
@@ -150,6 +155,10 @@ void kbd_init(struct kbd *kb, struct layout *layouts,
 void kbd_init_layout(struct layout *l, uint32_t width, uint32_t height);
 struct key *kbd_get_key(struct kbd *kb, uint32_t x, uint32_t y);
 size_t kbd_get_layer_index(struct kbd *kb, struct layout *l);
+#define HELD_MODS (Shift | Ctrl | Alt | AltGr)
+struct key *kbd_fn_remap(struct kbd *kb, struct key *k);
+void kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time);
+void kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time);
 void kbd_unpress_key(struct kbd *kb, uint32_t time);
 void kbd_release_key(struct kbd *kb, uint32_t time);
 void kbd_motion_key(struct kbd *kb, uint32_t time, uint32_t x, uint32_t y);

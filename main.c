@@ -281,6 +281,51 @@ estrdup(const char *s)
     return p;
 }
 
+/* Touch bookkeeping. Shift/Ctrl/Alt are held by a finger, so several touches matter: each held
+ * modifier remembers the touch (id; -1 is the pointer) that holds it, and the typed key
+ * remembers its own, so lifting or moving one finger does not release another's key. */
+#define MAX_HELD 4
+static struct { int32_t id; struct key *key; } held_touch[MAX_HELD];
+static int32_t key_touch = -1000;
+
+static void
+touch_press(int32_t id, struct key *k, uint32_t time)
+{
+    k = kbd_fn_remap(&keyboard, k);
+    if (!k) {
+        return;
+    }
+    if (k->type == Mod && (k->code & HELD_MODS)) {
+        for (int i = 0; i < MAX_HELD; i++) {
+            if (!held_touch[i].key) {
+                held_touch[i].id = id;
+                held_touch[i].key = k;
+                kbd_press_key(&keyboard, k, time);
+                return;
+            }
+        }
+        return;
+    }
+    key_touch = id;
+    kbd_press_key(&keyboard, k, time);
+}
+
+static void
+touch_release(int32_t id, uint32_t time)
+{
+    for (int i = 0; i < MAX_HELD; i++) {
+        if (held_touch[i].key && held_touch[i].id == id) {
+            kbd_unhold_mod(&keyboard, held_touch[i].key, time);
+            held_touch[i].key = NULL;
+            return;
+        }
+    }
+    if (id == key_touch) {
+        key_touch = -1000;
+        kbd_release_key(&keyboard, time);
+    }
+}
+
 void
 wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
               uint32_t time, struct wl_surface *surface, int32_t id,
@@ -300,7 +345,7 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
 
     next_key = kbd_get_key(&keyboard, touch_x, touch_y);
     if (next_key) {
-        kbd_press_key(&keyboard, next_key, time);
+        touch_press(id, next_key, time);
     } else if (keyboard.compose) {
         keyboard.compose = 0;
         kbd_switch_layout(&keyboard, keyboard.prevlayout,
@@ -316,7 +361,7 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         return;
     }
 
-    kbd_release_key(&keyboard, time);
+    touch_release(id, time);
 }
 
 void
@@ -332,7 +377,9 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
     touch_x = wl_fixed_to_int(x);
     touch_y = wl_fixed_to_int(y);
 
-    kbd_motion_key(&keyboard, time, touch_x, touch_y);
+    if (id == key_touch) {
+        kbd_motion_key(&keyboard, time, touch_x, touch_y);
+    }
 }
 
 void
@@ -343,6 +390,13 @@ wl_touch_frame(void *data, struct wl_touch *wl_touch)
 void
 wl_touch_cancel(void *data, struct wl_touch *wl_touch)
 {
+    // the compositor took the touches (a gesture): nothing may stay held
+    uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
+    kbd_unpress_key(&keyboard, time);
+    release_latched_mods();
+    if (layer_surface_configured && popup_xdg_surface_configured) {
+        kbd_draw_layout(&keyboard);
+    }
 }
 
 void
@@ -401,13 +455,13 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     if (cur_press) {
         kbd_unpress_key(&keyboard, time);
     } else {
-        kbd_release_key(&keyboard, time);
+        touch_release(-1, time);
     }
 
     if (cur_press && cur_x >= 0 && cur_y >= 0) {
         next_key = kbd_get_key(&keyboard, cur_x, cur_y);
         if (next_key) {
-            kbd_press_key(&keyboard, next_key, time);
+            touch_press(-1, next_key, time);
         } else if (keyboard.compose) {
             keyboard.compose = 0;
             kbd_switch_layout(&keyboard, keyboard.prevlayout,
@@ -790,6 +844,12 @@ list_layers()
 static void
 release_latched_mods(void)
 {
+    keyboard.fn = false;
+    keyboard.held_mods = 0;
+    for (int i = 0; i < MAX_HELD; i++) {
+        held_touch[i].key = NULL;
+    }
+    key_touch = -1000;
     if (!keyboard.mods || !keyboard.vkbd) {
         return;
     }

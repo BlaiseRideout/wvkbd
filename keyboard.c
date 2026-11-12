@@ -56,7 +56,7 @@ kbd_next_layer(struct kbd *kb, struct key *k, bool invert)
         ((bool)kb->compose)) {
         // with modifiers ctrl/alt/altgr: switch to the first layer
         layer_index = 0;
-        kb->mods = 0;
+        kb->mods &= kb->held_mods;
     } else if ((kb->mods & Shift) || (kb->mods & CapsLock) || (invert)) {
         // with modifiers shift/capslock or invert set: switch to the previous
         // layout in the layer sequence
@@ -75,7 +75,7 @@ kbd_next_layer(struct kbd *kb, struct key *k, bool invert)
             }
             layer_index = layercount - 1;
         }
-        if (!invert)
+        if (!invert && !(kb->held_mods & Shift))
             kb->mods ^= Shift;
     } else {
         // normal behaviour: switch to the next layout in the layer sequence
@@ -294,6 +294,68 @@ dvorak_pos(uint32_t code)
     return code;
 }
 
+// The Fn latch: F keys on the number row, arrows / paging / home / end where keyd's NAV layer
+// has them (physical qwerty positions y u i o / h j k l ;), and the keys the old symbols layer
+// had that the main layout lacks. Keys are named by the Dvorak character they carry (what
+// key->code holds); `to` is a physical keycode, sent as is; `mod` is held around it.
+struct fn_entry {
+    uint16_t from, to;
+    const char *label, *shift_label;
+    uint8_t mod;
+};
+
+static const struct fn_entry *
+fn_lookup(const struct key *k)
+{
+    static const struct fn_entry map[] = {
+        {KEY_1, KEY_F1, "F1", "F1"}, {KEY_2, KEY_F2, "F2", "F2"}, {KEY_3, KEY_F3, "F3", "F3"},
+        {KEY_4, KEY_F4, "F4", "F4"}, {KEY_5, KEY_F5, "F5", "F5"}, {KEY_6, KEY_F6, "F6", "F6"},
+        {KEY_7, KEY_F7, "F7", "F7"}, {KEY_8, KEY_F8, "F8", "F8"}, {KEY_9, KEY_F9, "F9", "F9"},
+        {KEY_0, KEY_F10, "F10", "F10"}, {KEY_LEFTBRACE, KEY_F11, "F11", "F11"},
+        {KEY_RIGHTBRACE, KEY_F12, "F12", "F12"},
+        {KEY_F, KEY_PAGEUP, "PgUp", "PgUp"}, {KEY_G, KEY_HOME, "Home", "Home"},
+        {KEY_C, KEY_UP, "↑", "↑"}, {KEY_R, KEY_END, "End", "End"},
+        {KEY_D, KEY_PAGEDOWN, "PgDn", "PgDn"}, {KEY_H, KEY_LEFT, "←", "←"},
+        {KEY_T, KEY_DOWN, "↓", "↓"}, {KEY_N, KEY_UP, "↑", "↑"}, {KEY_S, KEY_RIGHT, "→", "→"},
+        /* what the old symbols layer had and the main layout does not */
+        {KEY_ESC, KEY_GRAVE, "`", "~"},
+        {KEY_BACKSPACE, KEY_DELETE, "Del", "Del"},
+        {KEY_TAB, KEY_CAPSLOCK, "Caps", "Caps"},
+        {KEY_COMMA, KEY_W, "«", "«", AltGr | Shift},   /* KEY_W: dvorak_pos(KEY_COMMA) */
+        {KEY_DOT, KEY_E, "»", "»", AltGr | Shift},     /* KEY_E: dvorak_pos(KEY_DOT) */
+        {KEY_SLASH, KEY_MENU, "¡", "¿"},
+    };
+    if (k->type != Code || k->code_mod)
+        return NULL;
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (map[i].from == k->code)
+            return &map[i];
+    return NULL;
+}
+
+// Fn changes what the Alt and Super keys do: Alt becomes AltGr (held, like Alt) and Super
+// opens the emoji layout. Returns the key to press instead (and unlatches Fn), or k itself.
+struct key *
+kbd_fn_remap(struct kbd *kb, struct key *k)
+{
+    static struct key altgr = {"AGr", "AGr", 1.0, Mod, AltGr, .scheme = 1};
+    if (!kb->fn || k->type != Mod)
+        return k;
+    if (k->code == Alt) {
+        kb->fn = false;
+        kbd_draw_layout(kb);
+        return &altgr;
+    }
+    if (k->code == Super) {
+        kb->fn = false;
+        kbd_switch_layout(kb, &kb->layouts[Emoji], kbd_get_layer_index(kb, &kb->layouts[Emoji]));
+        kb->last_abc_index = 0;
+        kb->last_abc_layout = &kb->layouts[kb->landscape ? kb->landscape_layers[0] : kb->layers[0]];
+        return NULL;
+    }
+    return k;
+}
+
 #include "autocorrect.h"
 
 void
@@ -337,16 +399,41 @@ zwp_virtual_keyboard_v1_key_mods(struct zwp_virtual_keyboard_v1 *vkbd, uint32_t 
 }
 
 void
+kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time)
+{
+    kb->mods |= k->code;
+    kb->held_mods |= k->code;
+    zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_PRESSED);
+    zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+    kbd_draw_layout(kb);
+}
+
+void
+kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time)
+{
+    if (!(kb->held_mods & k->code))
+        return;
+    kb->mods &= ~k->code;
+    kb->held_mods &= ~k->code;
+    zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_RELEASED);
+    zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+    kbd_draw_layout(kb);
+}
+
+void
 kbd_unpress_key(struct kbd *kb, uint32_t time)
 {
-    bool unlatch_shift, unlatch_ctrl, unlatch_alt, unlatch_super, unlatch_altgr, unlatch_tab;
-    unlatch_shift = unlatch_ctrl = unlatch_alt = unlatch_super = unlatch_altgr = unlatch_tab = false;
+    bool unlatch_shift, unlatch_ctrl, unlatch_alt, unlatch_super, unlatch_altgr, unlatch_tab, unlatch_fn;
+    unlatch_shift = unlatch_ctrl = unlatch_alt = unlatch_super = unlatch_altgr = unlatch_tab = unlatch_fn = false;
     if (kb->last_press) {
-        unlatch_shift = (kb->mods & Shift) == Shift;
-        unlatch_ctrl = (kb->mods & Ctrl) == Ctrl;
-        unlatch_alt = (kb->mods & Alt) == Alt;
-        unlatch_super = (kb->mods & Super) == Super;
-        unlatch_altgr = (kb->mods & AltGr) == AltGr;
+        // Shift/Ctrl/Alt are held by a finger: they stay until that finger lifts
+        uint8_t latched = kb->mods & ~kb->held_mods;
+        unlatch_shift = (latched & Shift) == Shift;
+        unlatch_ctrl = (latched & Ctrl) == Ctrl;
+        unlatch_alt = (latched & Alt) == Alt;
+        unlatch_super = (latched & Super) == Super;
+        unlatch_altgr = (latched & AltGr) == AltGr;
+        unlatch_fn = kb->fn;
 
         if (kb->last_press->type == Copy) {
             if (kb->debug) fprintf(stderr, "release copy key (unlatch_shift=%d, mods=%d)\n", unlatch_shift, kb->mods);
@@ -362,10 +449,13 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
                 zwp_virtual_keyboard_v1_key(kb->vkbd, time, KEY_TAB,
                                             WL_KEYBOARD_KEY_STATE_RELEASED);
             } else {
-                zwp_virtual_keyboard_v1_key(kb->vkbd, time,
-                                            dvorak_pos(unlatch_shift && kb->last_press->shift_code ?
-                                            kb->last_press->shift_code : kb->last_press->code),
+                zwp_virtual_keyboard_v1_key(kb->vkbd, time, kb->last_sent,
                                             WL_KEYBOARD_KEY_STATE_RELEASED);
+                if (kb->last_fn_mod) {
+                    zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, kb->last_fn_mod, WL_KEYBOARD_KEY_STATE_RELEASED);
+                    zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+                    kb->last_fn_mod = 0;
+                }
             }
         }
 
@@ -391,6 +481,10 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
             zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, AltGr, WL_KEYBOARD_KEY_STATE_RELEASED);
         }
 
+        if (unlatch_fn) {
+            kb->fn = false;
+        }
+
         if (unlatch_shift||unlatch_ctrl||unlatch_alt||unlatch_super||unlatch_altgr||unlatch_tab) {
             zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
         }
@@ -398,7 +492,7 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
         if (kb->compose >= 2) {
             kb->compose = 0;
             kbd_switch_layout(kb, kb->last_abc_layout, kb->last_abc_index);
-        } else if (unlatch_shift||unlatch_ctrl||unlatch_alt||unlatch_super||unlatch_altgr||unlatch_tab) {
+        } else if (unlatch_shift||unlatch_ctrl||unlatch_alt||unlatch_super||unlatch_altgr||unlatch_tab||unlatch_fn) {
             kbd_draw_layout(kb);
         } else {
             kbd_draw_key(kb, kb->last_press, Unpress);
@@ -503,12 +597,20 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
             // shift space is tab
             zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, Shift, WL_KEYBOARD_KEY_STATE_RELEASED);
             zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods ^ Shift, 0, 0, 0);
+            kb->last_sent = KEY_TAB;
             zwp_virtual_keyboard_v1_key(kb->vkbd, time, KEY_TAB,
                                         WL_KEYBOARD_KEY_STATE_PRESSED);
         } else {
-            zwp_virtual_keyboard_v1_key(kb->vkbd, time, dvorak_pos((kb->mods & Shift) && k->shift_code ?
-                                        k->shift_code : k->code),
-                                        WL_KEYBOARD_KEY_STATE_PRESSED);
+            const struct fn_entry *fe = kb->fn ? fn_lookup(k) : NULL;
+            uint32_t sent = fe ? fe->to
+                               : dvorak_pos((kb->mods & Shift) && k->shift_code ? k->shift_code : k->code);
+            kb->last_sent = sent;
+            kb->last_fn_mod = fe ? (fe->mod & ~kb->mods) : 0;  // not one already held
+            if (kb->last_fn_mod) {
+                zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, kb->last_fn_mod, WL_KEYBOARD_KEY_STATE_PRESSED);
+                zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods | kb->last_fn_mod, 0, 0, 0);
+            }
+            zwp_virtual_keyboard_v1_key(kb->vkbd, time, sent, WL_KEYBOARD_KEY_STATE_PRESSED);
         }
         if (kb->print || kb->print_intersect)
             kbd_print_key_stdout(kb, k);
@@ -518,7 +620,16 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
             kb->compose++;
         }
         break;
+    case FnKey:
+        kb->fn = !kb->fn;
+        kbd_draw_layout(kb);
+        break;
     case Mod:
+        if (k->code & HELD_MODS) {
+            // Shift/Ctrl/Alt are held: the caller (main.c) lets go with kbd_unhold_mod
+            kbd_hold_mod(kb, k, time);
+            break;
+        }
         kb->mods ^= k->code;
         if (kb->mods & k->code) {
             if (kb->debug)
@@ -702,6 +813,15 @@ kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type type)
 {
     const char *label = ((kb->mods & Shift)||((kb->mods & CapsLock) && 
         strlen(k->label) == 1 && isalpha(k->label[0]))) ? k->shift_label : k->label;
+    if (kb->fn) {
+        const struct fn_entry *fe = fn_lookup(k);
+        if (fe)
+            label = (kb->mods & Shift) ? fe->shift_label : fe->label;
+        else if (k->type == Mod && k->code == Alt)
+            label = "AGr";
+        else if (k->type == Mod && k->code == Super)
+            label = "🙂";
+    }
     if (kb->debug)
         fprintf(stderr, "Draw key +%d+%d %dx%d -> %s\n", k->x, k->y, k->w, k->h,
                 label);
@@ -778,6 +898,8 @@ kbd_draw_layout(struct kbd *kb)
             continue;
         }
         if ((next_key->type == Mod && kb->mods & next_key->code) ||
+            (next_key->type == FnKey && kb->fn) ||
+            (next_key->type == Mod && next_key->code == Alt && (kb->mods & AltGr)) ||
             (next_key->type == Auto && ac.enabled && ac.loaded) ||
             (next_key->type == Compose && kb->compose)) {
             /* (a lit Auto key is not a key press: no popup bubble above it) */

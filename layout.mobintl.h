@@ -205,7 +205,7 @@ static struct key keys_full[] = {
   {"\\", "|", 1.5, Code, KEY_BACKSLASH},
   {"", "", 0.0, EndRow},
 
-  {"Fn", "Fn", 1.75, NextLayer, .scheme = 1},
+  {"Fn", "Fn", 1.75, FnKey, .scheme = 1},
   {"a", "A", 1.0, Code, KEY_A},
   {"o", "O", 1.0, Code, KEY_O},
   {"e", "E", 1.0, Code, KEY_E},
@@ -1146,7 +1146,7 @@ static struct key keys_landscape[] = {
   {"\\", "|", 1.5, Code, KEY_BACKSLASH},
   {"", "", 0.0, EndRow},
 
-  {"Fn", "Fn", 1.75, NextLayer, .scheme = 1},
+  {"Fn", "Fn", 1.75, FnKey, .scheme = 1},
   {"a", "A", 1.0, Code, KEY_A},
   {"o", "O", 1.0, Code, KEY_O},
   {"e", "E", 1.0, Code, KEY_E},
