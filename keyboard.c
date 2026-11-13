@@ -7,6 +7,8 @@
 #include <time.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include "keyboard.h"
 #include <linux/input-event-codes.h>
 
@@ -35,10 +37,24 @@ vk_send(struct zwp_virtual_keyboard_v1 *v, uint32_t t, uint32_t code, uint32_t s
 }
 static uint8_t vk_down[768 / 8];
 static struct zwp_virtual_keyboard_v1 *vk_last;
+/* every key press touches $XDG_RUNTIME_DIR/yoga-osk.typed (its mtime is the time of the last one):
+ * yoga-osk-lockwatch leaves the keyboard up after an unlock that was typed on it */
+static void
+vk_stamp(void)
+{
+    static char path[256];
+    if (!path[0]) {
+        const char *dir = getenv("XDG_RUNTIME_DIR");
+        snprintf(path, sizeof path, "%s/yoga-osk.typed", dir ? dir : "/tmp");
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) { futimens(fd, NULL); close(fd); }
+}
 static void
 vk_key(struct zwp_virtual_keyboard_v1 *v, uint32_t t, uint32_t code, uint32_t state)
 {
     vk_last = v;
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED) vk_stamp();
     if (code < 768) {
         if (state == WL_KEYBOARD_KEY_STATE_PRESSED) vk_down[code / 8] |= 1 << (code % 8);
         else vk_down[code / 8] &= ~(1 << (code % 8));
