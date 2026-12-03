@@ -417,7 +417,7 @@ ac_compute(const char *word, const char *prev)
     /* (ac_context_bonus reads ac.prev: borrow it for `prev`) */
     char saved[AC_MAXW + 2];
     strcpy(saved, ac.prev);
-    strcpy(ac.prev, prev);
+    if (prev != ac.prev) strcpy(ac.prev, prev);    /* (ac_suggest_update passes ac.prev itself) */
 
     /* completions: the words starting with `word`, found by binary search */
     size_t lo = 0, hi = ac_nlex;
@@ -702,19 +702,33 @@ ac_pick(struct kbd *kb, unsigned slot, uint32_t time)
 
 static void ac_row_redraw(struct kbd *kb);
 
-/* every key press: track it (and correct), then bring the suggestions up to date */
-static bool
-ac_on_key(struct kbd *kb, struct key *k, uint32_t time)
+/* The suggestion row is NOT worked out while a key is being handled: that is a scan of the whole
+ * dictionary (milliseconds), and it used to run before the key was even sent. A key press only
+ * marks the row stale; main.c's loop calls kbd_suggest_idle() once the key has gone out and no
+ * other input is waiting, so fast typing never waits for it (the row catches up in a pause). */
+static bool ac_sugg_stale;
+
+/* bring the suggestion row up to date now (and redraw it only if it changed) */
+static void
+ac_suggest_refresh(struct kbd *kb)
 {
-    if (!ac.enabled || !ac.loaded) return false;
     char old[3][AC_MAXW + 2];
     bool old_cap[3], old_lit = ac.sugg_lit;
     memcpy(old, ac.sugg, sizeof old);
     memcpy(old_cap, ac.sugg_cap, sizeof old_cap);
-    bool r = ac_on_key_inner(kb, k, time);
+    ac_sugg_stale = false;
     ac_suggest_update();
     if (memcmp(old, ac.sugg, sizeof old) || memcmp(old_cap, ac.sugg_cap, sizeof old_cap) || old_lit != ac.sugg_lit)
-        ac_row_redraw(kb);          /* (only when the row changed) */
+        ac_row_redraw(kb);
+}
+
+/* every key press: track it (and correct at a word break); the row follows when idle */
+static bool
+ac_on_key(struct kbd *kb, struct key *k, uint32_t time)
+{
+    if (!ac.enabled || !ac.loaded) return false;
+    bool r = ac_on_key_inner(kb, k, time);
+    ac_sugg_stale = true;
     return r;
 }
 #endif

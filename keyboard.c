@@ -43,12 +43,39 @@ static void
 vk_stamp(void)
 {
     static char path[256];
+    static time_t last;
+    time_t now = time(NULL);
+    if (now == last) return;          /* the mtime has a 1 s resolution for its reader anyway */
+    last = now;
     if (!path[0]) {
         const char *dir = getenv("XDG_RUNTIME_DIR");
         snprintf(path, sizeof path, "%s/yoga-osk.typed", dir ? dir : "/tmp");
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd >= 0) { futimens(fd, NULL); close(fd); }
+}
+/* $XDG_RUNTIME_DIR/yoga-osk.held exists while a finger holds Shift/Ctrl/Alt (it holds the mask):
+ * yoga-touchpad keeps the pad from going dead "while typing" when the key down is a held modifier,
+ * so Ctrl + drag works across the keyboard and the pad. Only touched when the mask changes (also
+ * from release_latched_mods in a signal handler: then nothing but write/unlink runs). */
+void
+kbd_publish_held(uint8_t held)
+{
+    static char path[256];
+    static uint8_t published;
+    if (held == published) return;
+    published = held;
+    if (!path[0]) {
+        const char *dir = getenv("XDG_RUNTIME_DIR");
+        snprintf(path, sizeof path, "%s/yoga-osk.held", dir ? dir : "/tmp");
+    }
+    if (!held) { unlink(path); return; }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        char b[4] = {'0' + held / 100, '0' + held / 10 % 10, '0' + held % 10, '\n'};
+        (void) !write(fd, b, sizeof b);
+        close(fd);
+    }
 }
 static void
 vk_key(struct zwp_virtual_keyboard_v1 *v, uint32_t t, uint32_t code, uint32_t state)
@@ -458,12 +485,27 @@ kbd_autocorrect_reload(void)
     ac_suggest_update();
 }
 
+bool
+kbd_suggest_pending(void)
+{
+    return ac_sugg_stale;
+}
+
+void
+kbd_suggest_idle(struct kbd *kb)
+{
+    if (!ac_sugg_stale) return;
+    if (!ac.enabled || !ac.loaded || !kb->surf || !kb->layout) { ac_sugg_stale = false; return; }
+    ac_suggest_refresh(kb);
+}
+
 void
 kbd_autocorrect_reset(void)
 {
     ac_reset_word();
     ac.prev[0] = 0;
     ac.undo_ok = false;
+    ac_sugg_stale = false;
     ac_suggest_update();
 }
 
@@ -489,6 +531,7 @@ kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time)
 {
     kb->mods |= k->code;
     kb->held_mods |= k->code;
+    kbd_publish_held(kb->held_mods);
     zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_PRESSED);
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
     kbd_draw_layout(kb);
@@ -502,6 +545,7 @@ kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time)
         return;
     kb->mods &= ~k->code;
     kb->held_mods &= ~k->code;
+    kbd_publish_held(kb->held_mods);
     zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, k->code, WL_KEYBOARD_KEY_STATE_RELEASED);
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
     kbd_clear_last_popup(kb);        /* the bubble goes with the key */

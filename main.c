@@ -287,7 +287,30 @@ estrdup(const char *s)
 #define MAX_HELD 4
 static struct { int32_t id; struct key *key; } held_touch[MAX_HELD];
 static int32_t key_touch = -1000;
-static int touches_down = 0;   /* fingers on the keyboard right now */
+/* The fingers on the keyboard, by touch id. A plain counter drifted: an up that never comes (the
+ * surface was re-created or hidden under the finger, a down dropped before the surface was
+ * configured) left it above zero for good, and then "no finger left: release stuck keys" never ran. */
+#define MAX_TOUCH 16
+static int32_t touch_ids[MAX_TOUCH];
+static int touches_down = 0;   /* how many of touch_ids are in use */
+
+static bool
+touch_known(int32_t id)
+{
+    for (int i = 0; i < touches_down; i++)
+        if (touch_ids[i] == id) return true;
+    return false;
+}
+
+static void
+touch_forget(int32_t id)
+{
+    for (int i = 0; i < touches_down; i++)
+        if (touch_ids[i] == id) {
+            touch_ids[i] = touch_ids[--touches_down];
+            return;
+        }
+}
 
 /* a line in $XDG_RUNTIME_DIR/yoga-osk-stuck.log: what the touch handling did that it normally does not */
 static void
@@ -357,7 +380,14 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     touch_x = wl_fixed_to_int(x);
     touch_y = wl_fixed_to_int(y);
 
-    touches_down++;
+    if (touch_known(id)) {
+        /* the compositor reuses a finished touch's id: this one's up was lost. Whatever that
+         * finger held (a Shift, Ctrl or Alt) is let go now instead of staying down. */
+        osk_log("touch down on an id whose up was lost:", id);
+        touch_release(id, time);
+        touch_forget(id);
+    }
+    if (touches_down < MAX_TOUCH) touch_ids[touches_down++] = id;
     kbd_unpress_key(&keyboard, time);
 
     next_key = kbd_get_key(&keyboard, touch_x, touch_y);
@@ -379,7 +409,8 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
     }
 
     touch_release(id, time);
-    if (touches_down > 0 && --touches_down == 0) {
+    touch_forget(id);
+    if (touches_down == 0) {
         /* no finger left: no typed key may still be down */
         kbd_release_stuck(time);
     }
@@ -871,6 +902,7 @@ release_latched_mods(void)
 {
     keyboard.fn = false;
     keyboard.held_mods = 0;
+    kbd_publish_held(0);
     for (int i = 0; i < MAX_HELD; i++) {
         held_touch[i].key = NULL;
     }
@@ -896,6 +928,8 @@ hide()
     // Ensure active keys are released, so they're not repeated infinitely.
     uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
     kbd_unpress_key(&keyboard, time);
+    kbd_release_stuck(time);
+    touches_down = 0;     // the surface goes: no up will come for a finger still on it
     kbd_autocorrect_reset();
 
     // A latched modifier (Shift tapped, then the keyboard put away: docking the physical
@@ -1502,8 +1536,15 @@ main(int argc, char **argv)
     }
 
     while (run_display) {
-        wl_display_flush(display);
-        poll(fds, 2, -1);
+        wl_display_flush(display);   // (the keys typed in the last dispatch go out here)
+        // a stale suggestion row is worked out only when nothing else is waiting
+        if (poll(fds, 2, kbd_suggest_pending() ? 0 : -1) == 0) {
+            if (layer_surface && layer_surface_configured && !hidden)
+                kbd_suggest_idle(&keyboard);
+            else
+                kbd_autocorrect_reset();     // nothing on screen to draw it on
+            continue;
+        }
 
         if (fds[WAYLAND_FD].revents & POLLIN)
             wl_display_dispatch(display);

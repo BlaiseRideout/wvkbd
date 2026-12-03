@@ -145,6 +145,8 @@ struct kbd {
 void kbd_autocorrect_init(const char *words, const char *known, const char *state, const char *bigrams);
 void kbd_autocorrect_reload(void);
 void kbd_autocorrect_reset(void);
+bool kbd_suggest_pending(void);            /* the suggestion row is stale (a key was typed) */
+void kbd_suggest_idle(struct kbd *kb);     /* bring it up to date: call when no input is waiting */
 void kbd_release_stuck(uint32_t time);   /* let go of keys whose release was lost */
 
 void draw_inset(struct drwsurf *ds, uint32_t x, uint32_t y, uint32_t width,
@@ -159,6 +161,7 @@ struct key *kbd_get_key(struct kbd *kb, uint32_t x, uint32_t y);
 size_t kbd_get_layer_index(struct kbd *kb, struct layout *l);
 #define HELD_MODS (Shift | Ctrl | Alt | Super | AltGr)
 struct key *kbd_fn_remap(struct kbd *kb, struct key *k);
+void kbd_publish_held(uint8_t held);
 void kbd_hold_mod(struct kbd *kb, struct key *k, uint32_t time);
 void kbd_unhold_mod(struct kbd *kb, struct key *k, uint32_t time);
 void kbd_unpress_key(struct kbd *kb, uint32_t time);
