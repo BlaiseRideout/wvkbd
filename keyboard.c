@@ -10,6 +10,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "keyboard.h"
+#include <xkbcommon/xkbcommon.h>
+#include <string.h>
 #include <linux/input-event-codes.h>
 
 #include "drw.h"
@@ -386,29 +388,205 @@ kbd_get_layer_index(struct kbd *kb, struct layout *l)
     return 0;
 }
 
-/* The system layout is Dvorak, so the compositor (keybindings!) maps a keycode through
- * Dvorak. The layouts here are written with the natural (QWERTY) keycode of each
- * character, so send the keycode of the physical key that carries that character in
- * Dvorak instead. The latin keymap we upload is the matching Dvorak permutation, so
- * clients that use it see the same character. */
-static uint32_t
-dvorak_pos(uint32_t code)
+/* ---- the session's keyboard layout ---------------------------------------------------------
+ * The main layers (Full, Landscape) are laid out by physical key: each key's code is the evdev
+ * keycode of that position on an ANSI laptop keyboard (KEY_Q is the top-left letter whatever it
+ * types). What a key shows and types comes from the session's xkb layout (--xkb-layout /
+ * --xkb-variant, else $XKB_DEFAULT_LAYOUT / $XKB_DEFAULT_VARIANT, else us), compiled with
+ * libxkbcommon at startup: its levels 1-4 on these 47 keys label the keys and replace those keys
+ * in the latin keymap uploaded to the compositor. So the keycodes sent are the physical ones, the
+ * compositor (keybindings) and the clients (text) both read them through the same layout, and
+ * a QWERTY session gets a QWERTY keyboard, a Dvorak one a Dvorak keyboard. Only layouts with
+ * the ANSI shape are meant (no ISO <LSGT> key, no different key count).
+ *
+ * The other latin layers (special, compose, ...) are written by character, with the keycode
+ * QWERTY has that character on: their codes are moved to the key carrying that character in the
+ * session layout. */
+static const struct {
+    uint16_t code;
+    const char *name;
+} ansi_keys[] = {
+    {KEY_GRAVE, "TLDE"}, {KEY_1, "AE01"}, {KEY_2, "AE02"}, {KEY_3, "AE03"}, {KEY_4, "AE04"},
+    {KEY_5, "AE05"}, {KEY_6, "AE06"}, {KEY_7, "AE07"}, {KEY_8, "AE08"}, {KEY_9, "AE09"},
+    {KEY_0, "AE10"}, {KEY_MINUS, "AE11"}, {KEY_EQUAL, "AE12"},
+    {KEY_Q, "AD01"}, {KEY_W, "AD02"}, {KEY_E, "AD03"}, {KEY_R, "AD04"}, {KEY_T, "AD05"},
+    {KEY_Y, "AD06"}, {KEY_U, "AD07"}, {KEY_I, "AD08"}, {KEY_O, "AD09"}, {KEY_P, "AD10"},
+    {KEY_LEFTBRACE, "AD11"}, {KEY_RIGHTBRACE, "AD12"}, {KEY_BACKSLASH, "BKSL"},
+    {KEY_A, "AC01"}, {KEY_S, "AC02"}, {KEY_D, "AC03"}, {KEY_F, "AC04"}, {KEY_G, "AC05"},
+    {KEY_H, "AC06"}, {KEY_J, "AC07"}, {KEY_K, "AC08"}, {KEY_L, "AC09"}, {KEY_SEMICOLON, "AC10"},
+    {KEY_APOSTROPHE, "AC11"},
+    {KEY_Z, "AB01"}, {KEY_X, "AB02"}, {KEY_C, "AB03"}, {KEY_V, "AB04"}, {KEY_B, "AB05"},
+    {KEY_N, "AB06"}, {KEY_M, "AB07"}, {KEY_COMMA, "AB08"}, {KEY_DOT, "AB09"}, {KEY_SLASH, "AB10"},
+};
+#define NANSI (sizeof(ansi_keys) / sizeof(ansi_keys[0]))
+/* US QWERTY on those keys, unshifted and shifted (the fallback, and how the by-character layers
+ * are written) */
+static const char qwerty_lo[] = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./";
+static const char qwerty_hi[] = "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?";
+static xkb_keysym_t session_sym[NANSI][4];   /* the session layout, levels 1-4 (group 1) */
+
+static int
+ansi_index(uint32_t code)
 {
-    static const uint16_t map[][2] = { {KEY_MINUS, KEY_APOSTROPHE}, {KEY_EQUAL, KEY_RIGHTBRACE}, {KEY_Q, KEY_X}, {KEY_W, KEY_COMMA}, {KEY_E, KEY_D}, {KEY_R, KEY_O}, {KEY_T, KEY_K}, {KEY_Y, KEY_T}, {KEY_U, KEY_F}, {KEY_I, KEY_G}, {KEY_O, KEY_S}, {KEY_P, KEY_R}, {KEY_LEFTBRACE, KEY_MINUS}, {KEY_RIGHTBRACE, KEY_EQUAL}, {KEY_A, KEY_A}, {KEY_S, KEY_SEMICOLON}, {KEY_D, KEY_H}, {KEY_F, KEY_Y}, {KEY_G, KEY_U}, {KEY_H, KEY_J}, {KEY_J, KEY_C}, {KEY_K, KEY_V}, {KEY_L, KEY_P}, {KEY_SEMICOLON, KEY_Z}, {KEY_APOSTROPHE, KEY_Q}, {KEY_Z, KEY_SLASH}, {KEY_X, KEY_B}, {KEY_C, KEY_I}, {KEY_V, KEY_DOT}, {KEY_B, KEY_N}, {KEY_N, KEY_L}, {KEY_M, KEY_M}, {KEY_COMMA, KEY_W}, {KEY_DOT, KEY_E}, {KEY_SLASH, KEY_LEFTBRACE} };
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-        if (map[i][0] == code)
-            return map[i][1];
-    return code;
+    for (size_t i = 0; i < NANSI; i++)
+        if (ansi_keys[i].code == code)
+            return (int)i;
+    return -1;
 }
 
-// The Fn latch: F keys on the number row, arrows / paging / home / end where keyd's NAV layer
-// has them (physical qwerty positions y u i o / h j k l ;), and the keys the old symbols layer
-// had that the main layout lacks. Keys are named by the Dvorak character they carry (what
-// key->code holds); `to` is a physical keycode, sent as is; `mod` is held around it.
+/* the keycode whose level 1 (else level 2: *shifted) gives sym in the session layout, or 0 */
+uint32_t
+kbd_sym_code(xkb_keysym_t sym, bool *shifted)
+{
+    for (int lvl = 0; lvl < 2; lvl++)
+        for (size_t i = 0; i < NANSI; i++)
+            if (session_sym[i][lvl] == sym) {
+                if (shifted) *shifted = lvl == 1;
+                return ansi_keys[i].code;
+            }
+    return 0;
+}
+
+/* the session layout's level-1 character on code, if it is ASCII (else 0) */
+char
+kbd_code_char(uint32_t code)
+{
+    int i = ansi_index(code);
+    if (i < 0) return 0;
+    xkb_keysym_t s = session_sym[i][0];
+    uint32_t u = xkb_keysym_to_utf32(s);
+    return u > 0 && u < 128 ? (char)u : 0;
+}
+
+static const char *
+sym_label(xkb_keysym_t s)
+{
+    static const struct { xkb_keysym_t sym; const char *label; } dead[] = {
+        {XKB_KEY_dead_grave, "`"}, {XKB_KEY_dead_acute, "´"}, {XKB_KEY_dead_circumflex, "^"},
+        {XKB_KEY_dead_tilde, "~"}, {XKB_KEY_dead_diaeresis, "¨"}, {XKB_KEY_dead_cedilla, "¸"},
+        {XKB_KEY_dead_macron, "¯"}, {XKB_KEY_dead_caron, "ˇ"}, {XKB_KEY_dead_ogonek, "˛"},
+        {XKB_KEY_dead_abovering, "˚"}, {XKB_KEY_dead_doubleacute, "˝"}, {XKB_KEY_dead_breve, "˘"},
+        {XKB_KEY_dead_abovedot, "˙"},
+    };
+    char buf[16];
+    if (s == XKB_KEY_NoSymbol) return "";
+    for (size_t i = 0; i < sizeof(dead) / sizeof(dead[0]); i++)
+        if (dead[i].sym == s) return dead[i].label;
+    if (xkb_keysym_to_utf8(s, buf, sizeof buf) > 1 && (unsigned char)buf[0] >= 0x20 && buf[0] != 0x7f)
+        return strdup(buf);
+    if (xkb_keysym_get_name(s, buf, sizeof buf) > 0) return strdup(buf);
+    return "";
+}
+
+/* the latin keymap with the 47 keys replaced by the session layout's */
+static char *
+session_latin_keymap(const char *tmpl)
+{
+    size_t cap = strlen(tmpl) + NANSI * 256, len = 0;
+    char *out = malloc(cap);
+    const char *p = tmpl;
+    while (*p) {
+        const char *k = strstr(p, "key <");
+        if (!k) break;
+        const char *nm = k + 5, *gt = strchr(nm, '>');
+        int idx = -1;
+        for (size_t i = 0; gt && i < NANSI; i++)
+            if ((size_t)(gt - nm) == strlen(ansi_keys[i].name) && !strncmp(nm, ansi_keys[i].name, gt - nm))
+                idx = (int)i;
+        const char *end = idx >= 0 ? strstr(gt, "};") : NULL;
+        if (!end) {                          /* not one of ours: copy through it */
+            memcpy(out + len, p, nm - p);
+            len += nm - p;
+            p = nm;
+            continue;
+        }
+        memcpy(out + len, p, k - p);
+        len += k - p;
+        int n = 4;
+        while (n > 1 && session_sym[idx][n - 1] == XKB_KEY_NoSymbol) n--;
+        len += sprintf(out + len, "key <%s> { [ ", ansi_keys[idx].name);
+        for (int l = 0; l < n; l++) {
+            char name[64];
+            if (xkb_keysym_get_name(session_sym[idx][l], name, sizeof name) <= 0) strcpy(name, "NoSymbol");
+            len += sprintf(out + len, "%s%s", l ? ", " : "", name);
+        }
+        len += sprintf(out + len, " ] }");
+        p = end + 1;                         /* keeps the ';' */
+    }
+    strcpy(out + len, p);
+    return out;
+}
+
+/* Compile the session layout, relabel the physical layers, move the by-character keys of the
+ * other latin layers, and put the layout into the latin keymap. Call once, before kbd_init. */
+void
+kbd_init_session_layout(struct layout *ls, const char *layout, const char *variant)
+{
+    bool ok = false;
+    struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_rule_names names = {.layout = layout, .variant = variant};
+    struct xkb_keymap *km = ctx ? xkb_keymap_new_from_names(ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+    memset(session_sym, 0, sizeof session_sym);
+    if (km) {
+        for (size_t i = 0; i < NANSI; i++)
+            for (int l = 0; l < 4; l++) {
+                const xkb_keysym_t *syms;
+                if (xkb_keymap_key_get_syms_by_level(km, ansi_keys[i].code + 8, 0, l, &syms) == 1)
+                    session_sym[i][l] = syms[0];
+            }
+        /* a layout that leaves the letters empty (or failed oddly) is no use: fall back */
+        ok = session_sym[ansi_index(KEY_Q)][0] != XKB_KEY_NoSymbol;
+        xkb_keymap_unref(km);
+    }
+    if (ctx) xkb_context_unref(ctx);
+    if (!ok) {
+        fprintf(stderr, "could not compile the xkb layout %s(%s); using us\n",
+                layout ? layout : "(default)", variant ? variant : "");
+        memset(session_sym, 0, sizeof session_sym);
+        for (size_t i = 0; i < NANSI; i++) {
+            session_sym[i][0] = (unsigned char)qwerty_lo[i];
+            session_sym[i][1] = (unsigned char)qwerty_hi[i];
+        }
+    } else {
+        fprintf(stderr, "session layout: %s(%s)\n", layout ? layout : "(default)", variant ? variant : "");
+    }
+
+    for (int li = 0; li < NumLayouts - 1; li++) {
+        struct layout *l = &ls[li];
+        if (!l->keys || !l->keymap_name || strcmp(l->keymap_name, "latin"))
+            continue;
+        bool seen = false;                   /* (a key array shared by two layouts: once only) */
+        for (int lj = 0; lj < li; lj++)
+            if (ls[lj].keys == l->keys && ls[lj].keymap_name && !strcmp(ls[lj].keymap_name, "latin"))
+                seen = true;
+        if (seen) continue;
+        bool physical = li == Full || li == Landscape;
+        for (struct key *k = l->keys; k->type != Last; k++) {
+            int i;
+            if (k->type != Code || k->code_mod || (i = ansi_index(k->code)) < 0)
+                continue;
+            if (physical) {
+                k->label = sym_label(session_sym[i][0]);
+                k->shift_label = sym_label(session_sym[i][1] ? session_sym[i][1] : session_sym[i][0]);
+            } else {
+                uint32_t c = kbd_sym_code((unsigned char)qwerty_lo[i], NULL);
+                if (c) k->code = c;
+            }
+        }
+    }
+    keymaps[0] = session_latin_keymap(keymaps[0]);
+}
+
+// The Fn latch, by physical position (like a laptop's Fn, it does not follow the layout): F keys
+// on the number row, arrows / paging / home / end where keyd's NAV layer has them (positions
+// y u i o / h j k l ; on a QWERTY board), and the keys the old symbols layer had that the main
+// layout lacks. `to` is a keycode sent as is (a NULL label: the session layout's label of `to`),
+// or, if 0, `uni` / `uni_shift` are typed as Unicode characters (through the COMP key of a
+// temporary keymap, like a Copy key).
 struct fn_entry {
     uint16_t from, to;
     const char *label, *shift_label;
-    uint8_t mod;
+    uint32_t uni, uni_shift;
 };
 
 static const struct fn_entry *
@@ -418,19 +596,19 @@ fn_lookup(const struct key *k)
         {KEY_1, KEY_F1, "F1", "F1"}, {KEY_2, KEY_F2, "F2", "F2"}, {KEY_3, KEY_F3, "F3", "F3"},
         {KEY_4, KEY_F4, "F4", "F4"}, {KEY_5, KEY_F5, "F5", "F5"}, {KEY_6, KEY_F6, "F6", "F6"},
         {KEY_7, KEY_F7, "F7", "F7"}, {KEY_8, KEY_F8, "F8", "F8"}, {KEY_9, KEY_F9, "F9", "F9"},
-        {KEY_0, KEY_F10, "F10", "F10"}, {KEY_LEFTBRACE, KEY_F11, "F11", "F11"},
-        {KEY_RIGHTBRACE, KEY_F12, "F12", "F12"},
-        {KEY_F, KEY_PAGEUP, "PgUp", "PgUp"}, {KEY_G, KEY_HOME, "Home", "Home"},
-        {KEY_C, KEY_UP, "↑", "↑"}, {KEY_R, KEY_END, "End", "End"},
-        {KEY_D, KEY_PAGEDOWN, "PgDn", "PgDn"}, {KEY_H, KEY_LEFT, "←", "←"},
-        {KEY_T, KEY_DOWN, "↓", "↓"}, {KEY_N, KEY_UP, "↑", "↑"}, {KEY_S, KEY_RIGHT, "→", "→"},
+        {KEY_0, KEY_F10, "F10", "F10"}, {KEY_MINUS, KEY_F11, "F11", "F11"},
+        {KEY_EQUAL, KEY_F12, "F12", "F12"},
+        {KEY_Y, KEY_PAGEUP, "PgUp", "PgUp"}, {KEY_U, KEY_HOME, "Home", "Home"},
+        {KEY_I, KEY_UP, "↑", "↑"}, {KEY_O, KEY_END, "End", "End"},
+        {KEY_H, KEY_PAGEDOWN, "PgDn", "PgDn"}, {KEY_J, KEY_LEFT, "←", "←"},
+        {KEY_K, KEY_DOWN, "↓", "↓"}, {KEY_L, KEY_UP, "↑", "↑"}, {KEY_SEMICOLON, KEY_RIGHT, "→", "→"},
         /* what the old symbols layer had and the main layout does not */
-        {KEY_ESC, KEY_GRAVE, "`", "~"},
+        {KEY_ESC, KEY_GRAVE, NULL, NULL},
         {KEY_BACKSPACE, KEY_DELETE, "Del", "Del"},
         {KEY_TAB, KEY_CAPSLOCK, "Caps", "Caps"},
-        {KEY_COMMA, KEY_W, "«", "«", AltGr | Shift},   /* KEY_W: dvorak_pos(KEY_COMMA) */
-        {KEY_DOT, KEY_E, "»", "»", AltGr | Shift},     /* KEY_E: dvorak_pos(KEY_DOT) */
-        {KEY_SLASH, KEY_MENU, "¡", "¿"},
+        {KEY_W, 0, "«", "«", 0xab, 0xab},
+        {KEY_E, 0, "»", "»", 0xbb, 0xbb},
+        {KEY_LEFTBRACE, 0, "¡", "¿", 0xa1, 0xbf},
     };
     if (k->type != Code || k->code_mod)
         return NULL;
@@ -438,6 +616,16 @@ fn_lookup(const struct key *k)
         if (map[i].from == k->code)
             return &map[i];
     return NULL;
+}
+
+static const char *
+fn_label(const struct fn_entry *fe, bool shift)
+{
+    if (!fe->label) {
+        int i = ansi_index(fe->to);
+        return i < 0 ? "" : sym_label(session_sym[i][shift && session_sym[i][1] ? 1 : 0]);
+    }
+    return shift ? fe->shift_label : fe->label;
 }
 
 // Fn changes what the Alt and Super keys do: Alt becomes AltGr (held, like Alt) and Super
@@ -583,11 +771,6 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
             } else {
                 zwp_virtual_keyboard_v1_key(kb->vkbd, time, kb->last_sent,
                                             WL_KEYBOARD_KEY_STATE_RELEASED);
-                if (kb->last_fn_mod) {
-                    zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, kb->last_fn_mod, WL_KEYBOARD_KEY_STATE_RELEASED);
-                    zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
-                    kb->last_fn_mod = 0;
-                }
             }
         }
 
@@ -741,13 +924,14 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
         } else {
             const struct fn_entry *fe = kb->fn ? fn_lookup(k) : NULL;
             uint32_t sent = fe ? fe->to
-                               : dvorak_pos((kb->mods & Shift) && k->shift_code ? k->shift_code : k->code);
-            kb->last_sent = sent;
-            kb->last_fn_mod = fe ? (fe->mod & ~kb->mods) : 0;  // not one already held
-            if (kb->last_fn_mod) {
-                zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, kb->last_fn_mod, WL_KEYBOARD_KEY_STATE_PRESSED);
-                zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods | kb->last_fn_mod, 0, 0, 0);
+                               : ((kb->mods & Shift) && k->shift_code ? k->shift_code : k->code);
+            if (fe && !fe->to) {             /* a character: the COMP key of a temporary keymap */
+                create_and_upload_keymap(kb, kb->layout->keymap_name,
+                                         (kb->mods & Shift) ? fe->uni_shift : fe->uni);
+                zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+                sent = 127;
             }
+            kb->last_sent = sent;
             zwp_virtual_keyboard_v1_key(kb->vkbd, time, sent, WL_KEYBOARD_KEY_STATE_PRESSED);
         }
         if (kb->print || kb->print_intersect)
@@ -956,7 +1140,7 @@ kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type type)
     if (kb->fn) {
         const struct fn_entry *fe = fn_lookup(k);
         if (fe)
-            label = (kb->mods & Shift) ? fe->shift_label : fe->label;
+            label = fn_label(fe, kb->mods & Shift);
         else if (k->type == Mod && k->code == Alt)
             label = "AGr";
         else if (k->type == Mod && k->code == Super)

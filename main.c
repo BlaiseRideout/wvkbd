@@ -82,6 +82,9 @@ static bool im_auto = false;
  * (e.g. eDP-2) instead of letting the compositor pick one */
 static char *want_output = NULL;
 static bool fixed_edge = false;  /* --fixed: the Move key / SIGRTMIN+1 do nothing */
+/* --xkb-layout / --xkb-variant: the session's keyboard layout, which the main layers show and
+ * type (NULL: $XKB_DEFAULT_LAYOUT / $XKB_DEFAULT_VARIANT, else us) */
+static char *xkb_layout = NULL, *xkb_variant = NULL;
 static char *ac_words = NULL, *ac_known = NULL, *ac_state = NULL, *ac_bigrams = NULL; /* autocorrect files */
 static bool anchor_top = false; /* --top: dock to the top edge instead of the bottom */
 static struct wl_output *target_output = NULL;
@@ -833,6 +836,8 @@ usage(char *argv0)
     fprintf(stderr, "  --bigrams FILE - Word pair counts (\"a b n\" lines) that weight corrections by the previous word\n");
     fprintf(stderr, "  --known FILE - Words autocorrect leaves alone (undone corrections are added)\n");
     fprintf(stderr, "  --ac-state FILE - Autocorrect on/off state (SIGRTMIN+2 re-reads it)\n");
+    fprintf(stderr, "  --xkb-layout L, --xkb-variant V - The session's xkb layout (e.g. us and dvorak), which\n"
+                    "      the main layers show and type; default $XKB_DEFAULT_LAYOUT/VARIANT, else us\n");
     fprintf(stderr, "  --output NAME - Show on this output (e.g. eDP-2); also $WVKBD_OUTPUT\n");
     fprintf(stderr, "  --no-popup             - Disable the key-press popup\n");
     fprintf(stderr, "  --no-highlight         - Don't highlight a key while pressed\n");
@@ -1288,6 +1293,13 @@ main(int argc, char **argv)
                          !strcmp(argv[i], "--known") ? &ac_known :
                          !strcmp(argv[i], "--bigrams") ? &ac_bigrams : &ac_state;
             *dst = estrdup(argv[++i]);
+        } else if (!strcmp(argv[i], "--xkb-layout") || !strcmp(argv[i], "--xkb-variant")) {
+            if (i >= argc - 1) {
+                usage(argv[0]);
+                exit(1);
+            }
+            char **dst = !strcmp(argv[i], "--xkb-layout") ? &xkb_layout : &xkb_variant;
+            *dst = estrdup(argv[++i]);
         } else if (!strcmp(argv[i], "--output")) {
             if (i >= argc - 1) {
                 usage(argv[0]);
@@ -1485,6 +1497,7 @@ main(int argc, char **argv)
             (void) row;
         }
     }
+    kbd_init_session_layout((struct layout *)&layouts, xkb_layout, xkb_variant);
     kbd_init(&keyboard, (struct layout *)&layouts, layer_names_list,
              landscape_layer_names_list);
     kbd_autocorrect_init(ac_words, ac_known, ac_state, ac_bigrams);

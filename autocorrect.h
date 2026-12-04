@@ -220,17 +220,18 @@ ac_load(const char *path, bool known)
     if (ac.n) ac.loaded = true;
 }
 
-/* Key positions on the on-screen layout (Dvorak, each row offset like its keys), in key units.
- * A slip lands on a neighbouring key far more often than on a distant one, so substituting a
- * letter costs by how far apart the two keys are. */
+/* Key positions on the on-screen layout (the session layout's letters, each row offset like its
+ * keys), in key units. A slip lands on a neighbouring key far more often than on a distant one,
+ * so substituting a letter costs by how far apart the two keys are. */
 static bool
 ac_keypos(char c, double *x, double *y)
 {
-    static const struct { const char *keys; double x0; } rows[] = {
-        { "',.pyfgcrl", 1.5 }, { "aoeuidhtns", 1.75 }, { ";qjkxbmwvz", 2.25 } };
+    static const struct { uint16_t first, n; double x0; } rows[] = {
+        { KEY_Q, 12, 1.5 }, { KEY_A, 11, 1.75 }, { KEY_Z, 10, 2.25 } };
+    if (!c) return false;
     for (int r = 0; r < 3; r++)
-        for (int i = 0; rows[r].keys[i]; i++)
-            if (rows[r].keys[i] == c) {
+        for (int i = 0; i < rows[r].n; i++)
+            if (kbd_code_char(rows[r].first + i) == c) {
                 *x = rows[r].x0 + i + 0.5;
                 *y = r;
                 return true;
@@ -394,7 +395,7 @@ ac_lex_build(void)
 }
 
 /* What to offer for `word` after `prev`, and what to correct it to: the likeliest words by
- *   4 x edit cost (key distance on the Dvorak layout, swaps, left-out letters) + 0.35 x log2(rank)
+ *   4 x edit cost (key distance on the session layout, swaps, left-out letters) + 0.35 x log2(rank)
  *   - the bigram bonus for following `prev`
  * over completions of the typed prefix and corrections of it. The first letter is rarely the slip. */
 static const struct ac_res *
@@ -475,13 +476,12 @@ ac_reset_word(void)
     ac.nocorrect = false;
 }
 
+/* the key typing c in the session layout (*shifted: with Shift) */
 static uint32_t
-ac_code(char c)
+ac_code(char c, bool *shifted)
 {
-    static const uint16_t L[26] = { KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,
-        KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V,
-        KEY_W, KEY_X, KEY_Y, KEY_Z };
-    return c == '\'' ? KEY_APOSTROPHE : L[c - 'a'];
+    *shifted = false;
+    return kbd_sym_code((unsigned char)c, shifted);
 }
 
 static void
@@ -498,12 +498,15 @@ ac_replace(struct kbd *kb, uint32_t time, size_t erase, const char *s, bool cap0
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, 0, 0, 0, 0);
     for (size_t i = 0; i < erase; i++) ac_tap(kb, time, KEY_BACKSPACE);
     for (size_t i = 0; s[i]; i++) {
-        zwp_virtual_keyboard_v1_modifiers(kb->vkbd, (i == 0 && cap0) ? Shift : 0, 0, 0, 0);
-        ac_tap(kb, time, dvorak_pos(ac_code(s[i])));
+        bool shifted;
+        uint32_t code = ac_code(s[i], &shifted);
+        if (!code) continue;
+        zwp_virtual_keyboard_v1_modifiers(kb->vkbd, ((i == 0 && cap0) || shifted) ? Shift : 0, 0, 0, 0);
+        ac_tap(kb, time, code);
     }
     if (space) {
         zwp_virtual_keyboard_v1_modifiers(kb->vkbd, 0, 0, 0, 0);
-        ac_tap(kb, time, dvorak_pos(KEY_SPACE));
+        ac_tap(kb, time, KEY_SPACE);
     }
     zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
 }
@@ -583,7 +586,7 @@ ac_on_key_inner(struct kbd *kb, struct key *k, uint32_t time)
         ac.up[ac.len++] = (kb->mods & (Shift | CapsLock)) != 0;
         return false;
     }
-    if (k->code == KEY_APOSTROPHE && !(kb->mods & Shift)) {
+    if (lab[0] == '\'' && !lab[1]) {
         if (!ac.poison && ac.len && ac.len < AC_MAXW) ac.word[ac.len++] = '\'';
         return false;
     }

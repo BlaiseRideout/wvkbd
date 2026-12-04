@@ -72,11 +72,12 @@ struct key {
 	double width;            // relative width (1.0) (not const: --fixed removes the Move key)
 	const enum key_type type;
 
-	const uint32_t
+	uint32_t
 	  code;                  /* code: key scancode or modifier name (see
 	                          *   `/usr/include/linux/input-event-codes.h` for scancode names, and
 	                          *   `keyboard.h` for modifiers)
-	                          *   XKB keycodes are +8 */
+	                          *   XKB keycodes are +8; not const: kbd_init_session_layout
+	                          *   moves the by-character keys to the session layout) */
 	struct layout *layout;   // pointer back to the parent layout that holds this
 	                         // key
 	const uint32_t code_mod; /* modifier to force when this key is pressed */
@@ -117,7 +118,6 @@ struct kbd {
 	bool exclusive;
 	uint8_t mods;
 	uint8_t held_mods; // the part of mods that is a finger held down (Shift/Ctrl/Alt), not a latch
-	uint8_t last_fn_mod; // modifier held around last_sent (Fn entries like « need AltGr+Shift)
 	bool fn;           // Fn latched
 	uint32_t last_sent; // keycode sent for last_press (it can differ from the key's own code under Fn)
 	uint8_t compose;
@@ -179,6 +179,7 @@ double kbd_get_row_length(struct key *k);
 void kbd_next_layer(struct kbd *kb, struct key *k, bool invert);
 void kbd_switch_layout(struct kbd *kb, struct layout *l, size_t layer_index);
 void create_and_upload_keymap(struct kbd *kb, const char *name, uint32_t comp_unichr);
+void kbd_init_session_layout(struct layout *layouts, const char *layout, const char *variant);
 int64_t monotime();
 
 #ifndef LAYOUT
